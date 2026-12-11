@@ -1,0 +1,44 @@
+# One-time Cloud Build config to deploy the serverless NVIDIA L4 GPU Cloud Run Job
+# for Step 05 (ByT5-Sanskrit lemmatization; skips Awadhi Hanuman Chalisa).
+# Runs for ~15-20 min (<$0.25) and terminates immediately—zero persistent GPU VM.
+substitutions:
+  _REGION: us-central1
+  _REPO: bhakti-agent
+  _GPU_JOB: bhakti-gpu-enrich
+  _DATA_BUCKET: ${PROJECT_ID}-bhakti-data
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${SHORT_SHA}
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:latest
+      - -f
+      - Dockerfile.gpu
+      - .
+
+  - name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu"]
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - ${_GPU_JOB}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${SHORT_SHA}
+      - --region=${_REGION}
+      - --gpu=1
+      - --gpu-type=nvidia-l4
+      - --cpu=4
+      - --memory=16Gi
+      - --task-timeout=3600s
+      - --add-volume=name=data,type=cloud-storage,bucket=${_DATA_BUCKET}
+      - --add-volume-mount=volume=data,mount-path=/mnt/data
+      - --set-env-vars=BHAKTI_DATA_DIR=/mnt/data
+
+options:
+  logging: CLOUD_LOGGING_ONLY
