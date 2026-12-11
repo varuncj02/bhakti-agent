@@ -248,9 +248,14 @@ def attach_adhyatma_translations(
 # ---------------------------------------------------------------------------
 def parse_hanuman_chalisa_itx(raw_itx: str) -> list[VerseRecord]:
     """Parse Hanuman Chalisa ITX into exactly 43 Awadhi units (`language='awa'`)."""
+    body = raw_itx
+    if "\\begin{document}" in body:
+        body = body.split("\\begin{document}", 1)[1]
+    if "\\end{document}" in body:
+        body = body.split("\\end{document}", 1)[0]
     lines = [
         ln.strip()
-        for ln in raw_itx.splitlines()
+        for ln in body.splitlines()
         if ln.strip()
         and not ln.strip().startswith(("%", "\\", "#"))
         and not re.match(r"^(?:dohA|chaupAI|caupAI|shrI\s+hanumAna\s+chAlIsA|iti)\b", ln.strip(), re.IGNORECASE)
@@ -310,7 +315,12 @@ def parse_hanuman_chalisa_itx(raw_itx: str) -> list[VerseRecord]:
 # ---------------------------------------------------------------------------
 def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
     """Parse Vayu Stuti ITRANS/HTML into 41 main slokas plus tagged Nakha Stuti framing units."""
-    text = BeautifulSoup(raw_text, "lxml").get_text("\n") if "<html" in raw_text.lower() else raw_text
+    if "<html" in raw_text.lower():
+        soup = BeautifulSoup(raw_text, "lxml")
+        pre = soup.find("pre")
+        text = pre.get_text("\n") if pre else soup.get_text("\n")
+    else:
+        text = raw_text
     verse_end_re = re.compile(r"(?:\|\||॥)\s*([0-9०-९]+)?\s*(?:\|\||॥)?")
     nakha_re = re.compile(r"nakha\s*stuti|pAntvasmAn", re.IGNORECASE)
 

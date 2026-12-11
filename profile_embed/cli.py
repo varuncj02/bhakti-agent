@@ -189,6 +189,113 @@ def is_gate_open(
 
 
 # ---------------------------------------------------------------------------
+# Phase 1a Ingestion Commands (work directly with `gcloud run jobs execute --args=...`)
+# ---------------------------------------------------------------------------
+def _resolve_data_dir(data_dir: Path | None) -> Path:
+    return data_dir if data_dir is not None else Path(os.getenv("BHAKTI_DATA_DIR", "/mnt/data"))
+
+
+@app.command()
+def download(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+    southern: Annotated[bool, typer.Option("--southern/--no-southern")] = True,
+) -> None:
+    """Step 1a: Download Phase 1a raw scriptures into `<data-dir>/01_raw/` with manifest.json."""
+    from pipelines.download import download_all
+
+    base = _resolve_data_dir(data_dir)
+    res = download_all(base, include_southern_sargas=southern)
+    console.print(f"[green]Downloaded {len(res)} files[/green] into {base / '01_raw'}")
+
+
+@app.command()
+def parse(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Step 1b: Parse & align downloaded Phase 1a texts into `<data-dir>/02_parsed_jsonl/phase1a.jsonl`."""
+    from pipelines.parse_and_align import (
+        merge_aligned_sundara_kanda,
+        parse_gretil_sundara_kanda,
+        parse_hanuman_chalisa_itx,
+        parse_valmiki_net_sarga_html,
+        parse_vayu_stuti_text,
+    )
+
+    base = _resolve_data_dir(data_dir)
+    raw_dir = base / "01_raw"
+    out_dir = base / "02_parsed_jsonl"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    all_verses: list[VerseRecord] = []
+
+    gretil_path = raw_dir / "gretil_ramayana.txt"
+    if gretil_path.exists():
+        bori = parse_gretil_sundara_kanda(gretil_path.read_text(encoding="utf-8", errors="ignore"))
+        bori_by_s: dict[int, list[VerseRecord]] = defaultdict(list)
+        for v in bori:
+            bori_by_s[int(v.sarga)].append(v)
+        south_by_s: dict[int, list[VerseRecord]] = {}
+        for s in range(1, 69):
+            fp = raw_dir / "valmiki_net" / f"sundara_{s}_frame.htm"
+            if fp.exists():
+                parsed_s = parse_valmiki_net_sarga_html(fp.read_text(encoding="utf-8", errors="ignore"), s)
+                if parsed_s:
+                    south_by_s[s] = parsed_s
+        if south_by_s:
+            sk, rates = merge_aligned_sundara_kanda(bori_by_s, south_by_s)
+            low = {s: r for s, r in rates.items() if r < 0.80}
+            if low:
+                console.print(f"[yellow]Sargas <80% aligned:[/yellow] {low}")
+            all_verses.extend(sk)
+        else:
+            all_verses.extend(bori)
+        console.print(f"Parsed Sundara Kanda: {len(all_verses)} verses")
+
+    hc_path = raw_dir / "hanuman_chalisa.itx"
+    if hc_path.exists():
+        try:
+            hc = parse_hanuman_chalisa_itx(hc_path.read_text(encoding="utf-8", errors="ignore"))
+            all_verses.extend(hc)
+            console.print(f"Parsed Hanuman Chalisa: {len(hc)} units")
+        except ValueError as exc:
+            console.print(f"[yellow]WARNING: Hanuman Chalisa parse skipped:[/yellow] {exc}")
+
+    vs_path = raw_dir / "vayu_stuti.html"
+    if vs_path.exists():
+        try:
+            vs = parse_vayu_stuti_text(vs_path.read_text(encoding="utf-8", errors="ignore"))
+            all_verses.extend(vs)
+            console.print(f"Parsed Vayu Stuti: {len(vs)} units")
+        except ValueError as exc:
+            console.print(f"[yellow]WARNING: Vayu Stuti parse skipped:[/yellow] {exc}")
+
+    out_path = out_dir / "phase1a.jsonl"
+    with out_path.open("w", encoding="utf-8") as f:
+        for v in all_verses:
+            f.write(v.model_dump_json() + "\n")
+    enriched_dir = base / "03_enriched_jsonl"
+    enriched_dir.mkdir(parents=True, exist_ok=True)
+    enriched_path = enriched_dir / "phase1a.jsonl"
+    if not enriched_path.exists():
+        enriched_path.write_text(out_path.read_text(encoding="utf-8"), encoding="utf-8")
+    console.print(f"[green]Wrote {len(all_verses)} verses[/green] -> {out_path}")
+
+
+@app.command(name="load-postgres")
+def load_postgres(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Step 1d: Load canonical enriched verses into Cloud Postgres (`DATABASE_URL`)."""
+    from pipelines.load_postgres import load_verses_to_postgres
+
+    base = _resolve_data_dir(data_dir)
+    paths = sorted((base / "03_enriched_jsonl").glob("*.jsonl"))
+    if not paths:
+        paths = sorted((base / "02_parsed_jsonl").glob("*.jsonl"))
+    n = load_verses_to_postgres(paths)
+    console.print(f"[green]Loaded {n} canonical verses[/green] into Postgres.")
+
+
+# ---------------------------------------------------------------------------
 # Phase 1a Commands: init, paraphrase, sample, label, calibrate, repair, posteriors
 # ---------------------------------------------------------------------------
 @app.command()
