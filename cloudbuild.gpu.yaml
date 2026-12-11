@@ -12,7 +12,7 @@ steps:
     args:
       - build
       - -t
-      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${SHORT_SHA}
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${BUILD_ID}
       - -t
       - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:latest
       - -f
@@ -29,7 +29,7 @@ steps:
       - jobs
       - deploy
       - ${_GPU_JOB}
-      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${SHORT_SHA}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/gpu:${BUILD_ID}
       - --region=${_REGION}
       - --gpu=1
       - --gpu-type=nvidia-l4

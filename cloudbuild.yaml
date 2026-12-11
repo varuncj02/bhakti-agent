@@ -13,7 +13,7 @@ steps:
     args:
       - build
       - -t
-      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${SHORT_SHA}
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${BUILD_ID}
       - -t
       - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest
       - -f
@@ -25,7 +25,7 @@ steps:
     args:
       - build
       - -t
-      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${SHORT_SHA}
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${BUILD_ID}
       - -t
       - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
       - -f
@@ -46,7 +46,7 @@ steps:
       - run
       - deploy
       - ${_SERVICE_NAME}
-      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${SHORT_SHA}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${BUILD_ID}
       - --region=${_REGION}
       - --platform=managed
       - --min-instances=0
@@ -64,7 +64,7 @@ steps:
       - jobs
       - deploy
       - ${_PIPELINE_JOB}
-      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${SHORT_SHA}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${BUILD_ID}
       - --region=${_REGION}
       - --memory=4Gi
       - --cpu=2
