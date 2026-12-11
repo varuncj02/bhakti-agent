@@ -48,16 +48,39 @@ def iast_to_devanagari(iast_text: str) -> str:
 # 1. Valmiki Ramayana — Sundara Kanda (BORI critical edition from GRETIL)
 # ---------------------------------------------------------------------------
 def parse_gretil_sundara_kanda(raw_text: str) -> list[VerseRecord]:
-    """Parse GRETIL BORI Sundara Kanda lines starting with `R_5,` into canonical VerseRecords."""
+    """Parse GRETIL BORI Sundara Kanda lines (`R_5,SSS.VVV` at line end or line start)."""
     grouped: dict[tuple[int, int], list[str]] = defaultdict(list)
-    line_re = re.compile(r"^R_5,(\d+)\.(\d+)[a-z]?\s+(.+)$")
-    for line in raw_text.splitlines():
-        m = line_re.match(line.strip())
-        if not m:
+    prefix_re = re.compile(r"^R_5,(\d+)\.(\d+)[a-z]?\s+(.+)$")
+    suffix_re = re.compile(r"^(.+?)\s+R_5,(\d+)\.(\d+)[a-z]?$")
+
+    pending_lines: list[str] = []
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            pending_lines = []
             continue
-        sarga = int(m.group(1))
-        sloka = int(m.group(2))
-        grouped[(sarga, sloka)].append(normalize_nfc(m.group(3)))
+
+        m_pre = prefix_re.match(line)
+        if m_pre:
+            sarga, sloka = int(m_pre.group(1)), int(m_pre.group(2))
+            grouped[(sarga, sloka)].append(normalize_nfc(m_pre.group(3)))
+            pending_lines = []
+            continue
+
+        m_suf = suffix_re.match(line)
+        if m_suf:
+            sarga, sloka = int(m_suf.group(2)), int(m_suf.group(3))
+            for prev in pending_lines:
+                grouped[(sarga, sloka)].append(normalize_nfc(prev))
+            grouped[(sarga, sloka)].append(normalize_nfc(m_suf.group(1)))
+            pending_lines = []
+            continue
+
+        # Ignore tagged lines from other kandas (e.g. R_4,...)
+        if re.search(r"R_\d+,\d+\.\d+", line):
+            pending_lines = []
+        else:
+            pending_lines.append(line)
 
     verses: list[VerseRecord] = []
     for (sarga, sloka), halves in sorted(grouped.items()):
@@ -86,25 +109,36 @@ def parse_gretil_sundara_kanda(raw_text: str) -> list[VerseRecord]:
 # ---------------------------------------------------------------------------
 # 2. Valmiki Ramayana — Sundara Kanda (Southern recension from valmikiramayan.net)
 # ---------------------------------------------------------------------------
+_DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def parse_valmiki_net_sarga_html(html: str, sarga: int) -> list[VerseRecord]:
-    """Parse one `sundara_{sarga}_frame.htm` page into Southern recension VerseRecords."""
+    """Parse one `sundarasans{sarga}.htm` page into Southern recension VerseRecords."""
     soup = BeautifulSoup(html, "lxml")
-    san_nodes = soup.find_all(class_=re.compile(r"SanSloka", re.IGNORECASE))
-    tat_nodes = soup.find_all(class_=re.compile(r"tat", re.IGNORECASE))
+    san_texts = [
+        normalize_nfc(n.get_text(" ", strip=True))
+        for n in soup.find_all(class_=re.compile(r"SanSloka", re.IGNORECASE))
+    ]
+    san_texts = [t for t in san_texts if t]
+    tat_texts = [
+        normalize_nfc(n.get_text(" ", strip=True))
+        for n in soup.find_all(class_=re.compile(r"tat", re.IGNORECASE))
+    ]
+    tat_texts = [t for t in tat_texts if t]
 
     verses: list[VerseRecord] = []
-    for idx, s_node in enumerate(san_nodes, start=1):
-        dev = normalize_nfc(s_node.get_text(" ", strip=True))
-        if not dev:
-            continue
-        # Extract verse number if present (e.g. "5-1-1" or "१")
-        m_num = re.search(r"5[-.](\d+)[-.](\d+)", dev)
+    seen_nums: set[int] = set()
+    for idx, dev in enumerate(san_texts, start=1):
+        ascii_dev = dev.translate(_DEV_DIGITS)
+        m_num = re.search(r"5[-.](\d+)[-.](\d+)", ascii_dev)
         v_num = int(m_num.group(2)) if m_num else idx
+        if v_num in seen_nums:
+            v_num = idx
+        seen_nums.add(v_num)
+
         iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
         slp1 = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.SLP1))
-        en_text = ""
-        if idx - 1 < len(tat_nodes):
-            en_text = normalize_nfc(tat_nodes[idx - 1].get_text(" ", strip=True))
+        en_text = tat_texts[idx - 1] if idx - 1 < len(tat_texts) else ""
         translations = (
             [TranslationRecord(translator="valmikiramayan.net", text=en_text)] if en_text else []
         )

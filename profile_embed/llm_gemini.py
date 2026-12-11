@@ -195,6 +195,10 @@ class CostLedger:
 def make_genai_client():
     """Construct a `google.genai.Client` supporting AI Studio API key or Vertex/Enterprise."""
     from google import genai
+    from google.genai import types
+
+    api_version = os.getenv("GOOGLE_GENAI_API_VERSION", "v1beta")
+    http_opts = types.HttpOptions(api_version=api_version)
 
     use_enterprise = os.getenv("GOOGLE_GENAI_USE_ENTERPRISE", "").lower() in ("1", "true", "yes")
     use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("1", "true", "yes")
@@ -203,13 +207,14 @@ def make_genai_client():
             vertexai=True,
             project=os.environ["GOOGLE_CLOUD_PROJECT"],
             location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+            http_options=http_opts,
         )
     api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError(
             "Set GOOGLE_API_KEY (AI Studio) or GOOGLE_GENAI_USE_ENTERPRISE=TRUE with GOOGLE_CLOUD_PROJECT."
         )
-    return genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key, http_options=http_opts)
 
 
 def generate_structured_sync(

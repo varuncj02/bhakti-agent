@@ -235,7 +235,9 @@ def parse(
             bori_by_s[int(v.sarga)].append(v)
         south_by_s: dict[int, list[VerseRecord]] = {}
         for s in range(1, 69):
-            fp = raw_dir / "valmiki_net" / f"sundara_{s}_frame.htm"
+            fp = raw_dir / "valmiki_net" / f"sundarasans{s}.htm"
+            if not fp.exists():
+                fp = raw_dir / "valmiki_net" / f"sundara_{s}_frame.htm"
             if fp.exists():
                 parsed_s = parse_valmiki_net_sarga_html(fp.read_text(encoding="utf-8", errors="ignore"), s)
                 if parsed_s:
@@ -275,7 +277,7 @@ def parse(
     enriched_dir = base / "03_enriched_jsonl"
     enriched_dir.mkdir(parents=True, exist_ok=True)
     enriched_path = enriched_dir / "phase1a.jsonl"
-    if not enriched_path.exists():
+    if not enriched_path.exists() or enriched_path.stat().st_size == 0:
         enriched_path.write_text(out_path.read_text(encoding="utf-8"), encoding="utf-8")
     console.print(f"[green]Wrote {len(all_verses)} verses[/green] -> {out_path}")
 

@@ -18,7 +18,7 @@ PHASE_1A_SOURCES: dict[str, str] = {
 }
 
 VALMIKI_NET_SUNDARA_TEMPLATE = (
-    "https://www.valmikiramayan.net/utf8/sundara/sarga{sarga}/sundara_{sarga}_frame.htm"
+    "https://www.valmikiramayan.net/utf8/sundara/sarga{sarga}/sundarasans{sarga}.htm"
 )
 
 
@@ -32,7 +32,7 @@ def download_all(data_dir: Path, include_southern_sargas: bool = True) -> dict:
     urls = dict(PHASE_1A_SOURCES)
     if include_southern_sargas:
         for sarga in range(1, 69):
-            urls[f"valmiki_net/sundara_{sarga}_frame.htm"] = VALMIKI_NET_SUNDARA_TEMPLATE.format(
+            urls[f"valmiki_net/sundarasans{sarga}.htm"] = VALMIKI_NET_SUNDARA_TEMPLATE.format(
                 sarga=sarga
             )
 
@@ -50,6 +50,10 @@ def download_all(data_dir: Path, include_southern_sargas: bool = True) -> dict:
                     resp = client.get(url)
                     resp.raise_for_status()
                     raw_bytes = resp.content
+                    if b"Attention Required! | Cloudflare" in raw_bytes:
+                        errors[rel_name] = f"{url}: blocked by Cloudflare from cloud IP (upload manually to 01_raw/)"
+                        print(f"WARNING: {rel_name} blocked by Cloudflare from cloud IP; skipped.")
+                        continue
                     dest.write_bytes(raw_bytes)
                 manifest[rel_name] = {
                     "url": url,
