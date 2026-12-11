@@ -129,14 +129,18 @@ def parse_valmiki_net_sarga_html(html: str, sarga: int) -> list[VerseRecord]:
     verses: list[VerseRecord] = []
     seen_nums: set[int] = set()
     for idx, dev in enumerate(san_texts, start=1):
+        iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
+        segs = split_danda_segments(iast)
+        if not segs:
+            continue
+
         ascii_dev = dev.translate(_DEV_DIGITS)
         m_num = re.search(r"5[-.](\d+)[-.](\d+)", ascii_dev)
         v_num = int(m_num.group(2)) if m_num else idx
-        if v_num in seen_nums:
-            v_num = idx
+        while v_num in seen_nums:
+            v_num += 1
         seen_nums.add(v_num)
 
-        iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
         slp1 = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.SLP1))
         en_text = tat_texts[idx - 1] if idx - 1 < len(tat_texts) else ""
         translations = (
@@ -153,7 +157,7 @@ def parse_valmiki_net_sarga_html(html: str, sarga: int) -> list[VerseRecord]:
                 raw_devanagari=dev,
                 raw_iast=iast,
                 raw_slp1=slp1,
-                segments=split_danda_segments(iast),
+                segments=segs,
                 translations=translations,
                 episode_id=f"sundara-{sarga:02d}",
                 canon_layer="itihasa",

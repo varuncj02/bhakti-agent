@@ -270,16 +270,29 @@ def parse(
         except ValueError as exc:
             console.print(f"[yellow]WARNING: Vayu Stuti parse skipped:[/yellow] {exc}")
 
+    # Final safety guard: unique UIDs and non-empty segments
+    deduped: list[VerseRecord] = []
+    seen_uids: set[str] = set()
+    for v in all_verses:
+        if not v.segments:
+            continue
+        if v.uid in seen_uids:
+            suffix = 2
+            while f"{v.uid}_{suffix}" in seen_uids:
+                suffix += 1
+            v = v.model_copy(update={"uid": f"{v.uid}_{suffix}"})
+        seen_uids.add(v.uid)
+        deduped.append(v)
+
     out_path = out_dir / "phase1a.jsonl"
     with out_path.open("w", encoding="utf-8") as f:
-        for v in all_verses:
+        for v in deduped:
             f.write(v.model_dump_json() + "\n")
     enriched_dir = base / "03_enriched_jsonl"
     enriched_dir.mkdir(parents=True, exist_ok=True)
     enriched_path = enriched_dir / "phase1a.jsonl"
-    if not enriched_path.exists() or enriched_path.stat().st_size == 0:
-        enriched_path.write_text(out_path.read_text(encoding="utf-8"), encoding="utf-8")
-    console.print(f"[green]Wrote {len(all_verses)} verses[/green] -> {out_path}")
+    enriched_path.write_text(out_path.read_text(encoding="utf-8"), encoding="utf-8")
+    console.print(f"[green]Wrote {len(deduped)} verses[/green] -> {out_path}")
 
 
 @app.command(name="load-postgres")
