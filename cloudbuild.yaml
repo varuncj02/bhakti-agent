@@ -5,7 +5,6 @@ substitutions:
   _REPO: bhakti-agent
   _SERVICE_NAME: bhakti-agent
   _PIPELINE_JOB: bhakti-pipeline
-  _DATA_BUCKET: ${PROJECT_ID}-bhakti-data
 
 steps:
   # 1. Build lightweight ADK 2.0 serving container
@@ -69,7 +68,7 @@ steps:
       - --memory=4Gi
       - --cpu=2
       - --task-timeout=3600s
-      - --add-volume=name=data,type=cloud-storage,bucket=${_DATA_BUCKET}
+      - --add-volume=name=data,type=cloud-storage,bucket=${PROJECT_ID}-bhakti-data
       - --add-volume-mount=volume=data,mount-path=/mnt/data
       - --set-env-vars=BHAKTI_DATA_DIR=/mnt/data,QDRANT_COLLECTION=bhakti_verses_v1
       - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest

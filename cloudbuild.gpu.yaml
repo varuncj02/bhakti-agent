@@ -5,7 +5,6 @@ substitutions:
   _REGION: us-central1
   _REPO: bhakti-agent
   _GPU_JOB: bhakti-gpu-enrich
-  _DATA_BUCKET: ${PROJECT_ID}-bhakti-data
 
 steps:
   - name: gcr.io/cloud-builders/docker
@@ -36,7 +35,7 @@ steps:
       - --cpu=4
       - --memory=16Gi
       - --task-timeout=3600s
-      - --add-volume=name=data,type=cloud-storage,bucket=${_DATA_BUCKET}
+      - --add-volume=name=data,type=cloud-storage,bucket=${PROJECT_ID}-bhakti-data
       - --add-volume-mount=volume=data,mount-path=/mnt/data
       - --set-env-vars=BHAKTI_DATA_DIR=/mnt/data
 
