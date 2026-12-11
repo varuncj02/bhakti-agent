@@ -1,0 +1,19 @@
+# CPU Cloud Run Job image for Phase 1a/1b corpus download, parsing, alignment,
+# Gemini Batch API orchestration, Dawid-Skene calibration, weight learning, and indexing.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    BHAKTI_DATA_DIR=/mnt/data
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY profile_embed ./profile_embed
+COPY bhakti_agent ./bhakti_agent
+COPY pipelines ./pipelines
+COPY evals ./evals
+
+RUN pip install --no-cache-dir ".[pipeline]"
+
+ENTRYPOINT ["profile-embed"]

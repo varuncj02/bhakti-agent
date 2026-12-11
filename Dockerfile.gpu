@@ -1,0 +1,17 @@
+# Serverless NVIDIA L4 GPU Cloud Run Job image for Step 05 (ByT5-Sanskrit lemmatization).
+# Runs once (~15-20 min, <$0.25) and terminates immediately; never runs on your laptop.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    BHAKTI_DATA_DIR=/mnt/data
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY profile_embed ./profile_embed
+COPY pipelines ./pipelines
+
+RUN pip install --no-cache-dir ".[gpu]"
+
+ENTRYPOINT ["python", "-m", "pipelines.morph_enrich"]

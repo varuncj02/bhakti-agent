@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bhakti-agent"
+version = "0.1.0"
+description = "Bhakti profile embeddings pipeline and Google ADK 2.0 scripture QA agent"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-adk>=2.16.0,<3.0.0",
+    "google-genai>=2.3.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "qdrant-client>=1.17.0",
+    "psycopg[binary]>=3.2.0",
+    "numpy>=2.0.0",
+    "scipy>=1.14.0",
+    "httpx>=0.28.0",
+    "typer>=0.15.0",
+    "rich>=13.9.0",
+]
+
+[project.optional-dependencies]
+pipeline = [
+    "scikit-learn>=1.5.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.3.0",
+    "indic-transliteration>=2.3.60",
+]
+gpu = [
+    "torch>=2.5.0",
+    "transformers>=4.46.0",
+    "sentencepiece>=0.2.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+profile-embed = "profile_embed.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["profile_embed", "bhakti_agent", "pipelines"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

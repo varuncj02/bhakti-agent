@@ -1,0 +1,454 @@
+"""Sparse profile vector math, weight learning, paired bootstrap eval, and Qdrant RRF search."""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from scipy.optimize import minimize
+
+from profile_embed.models import (
+    DimensionExplanation,
+    PosteriorRow,
+    QuestionBank,
+    RetrievalHit,
+    TargetProfile,
+    VerseRecord,
+)
+
+
+@dataclass
+class ProfileWeights:
+    """Learned (or prior) positive match weights w_{d,o} and mismatch penalties lambda_d."""
+
+    w: dict[str, float]  # key: f"{qid}={option}" -> >= 0
+    lam: dict[str, float]  # key: qid -> >= 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"w": self.w, "lam": self.lam}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ProfileWeights:
+        return cls(w=dict(data["w"]), lam=dict(data["lam"]))
+
+
+def initialize_rarity_weights(
+    bank: QuestionBank,
+    posteriors: list[PosteriorRow],
+    eps: float = 1e-4,
+) -> ProfileWeights:
+    """Initialize w_{d,o} = log(1 / freq(d,o)) and lambda_d = 0.5 * median_o w_{d,o}."""
+    sums: dict[str, float] = defaultdict(float)
+    counts: dict[str, int] = defaultdict(int)
+    for row in posteriors:
+        counts[row.qid] += 1
+        for opt, p in row.probs.items():
+            sums[f"{row.qid}={opt}"] += p
+
+    w: dict[str, float] = {}
+    lam: dict[str, float] = {}
+    for q in bank.questions:
+        n_q = max(1, counts.get(q.qid, 1))
+        dim_ws: list[float] = []
+        for opt in q.options:
+            key = f"{q.qid}={opt}"
+            freq = max(eps, sums.get(key, 0.0) / n_q)
+            val = max(0.0, math.log(1.0 / min(1.0, freq)))
+            w[key] = val
+            dim_ws.append(val)
+        lam[q.qid] = 0.5 * float(np.median(dim_ws)) if dim_ws else 0.5
+    return ProfileWeights(w=w, lam=lam)
+
+
+def verse_sparse_vector(
+    bank: QuestionBank,
+    verse_posteriors: dict[str, dict[str, float]],
+    min_prob: float = 0.02,
+) -> tuple[list[int], list[float]]:
+    """Build unweighted sparse verse vector from calibrated probabilities (omitting < min_prob)."""
+    indices: list[int] = []
+    values: list[float] = []
+    for q in bank.questions:
+        probs = verse_posteriors.get(q.qid)
+        if not probs:
+            continue
+        for opt in q.options:
+            p = float(probs.get(opt, 0.0))
+            if p >= min_prob:
+                indices.append(bank.option_id(q.qid, opt))
+                values.append(p)
+    return indices, values
+
+
+def query_sparse_vector(
+    bank: QuestionBank,
+    target: TargetProfile,
+    weights: ProfileWeights,
+) -> tuple[list[int], list[float]]:
+    """Build weighted sparse query vector whose dot product with raw verse probabilities
+    equals `sum_{(d,o,s)} s * (w_{d,o} * p_v(d=o) - lam_d * (1 - p_v(d=o)))` exactly.
+    """
+    acc: dict[int, float] = defaultdict(float)
+    for pick in target.picks:
+        q = bank.by_id(pick.qid)
+        w_do = weights.w.get(f"{q.qid}={pick.option}", 1.0)
+        lam_d = weights.lam.get(q.qid, 0.5)
+        for opt in q.options:
+            idx = bank.option_id(q.qid, opt)
+            if opt == pick.option:
+                acc[idx] += pick.strength * w_do
+            else:
+                acc[idx] -= pick.strength * lam_d
+    sorted_items = sorted(acc.items())
+    return [i for i, _ in sorted_items], [v for _, v in sorted_items]
+
+
+def score_verse_profile(
+    target: TargetProfile,
+    verse_posteriors: dict[str, dict[str, float]],
+    weights: ProfileWeights,
+) -> tuple[float, list[DimensionExplanation]]:
+    """Direct formula evaluation + per-dimension contribution breakdown for explanations."""
+    total = 0.0
+    explanations: list[DimensionExplanation] = []
+    for pick in target.picks:
+        p = float(verse_posteriors.get(pick.qid, {}).get(pick.option, 0.0))
+        w_do = weights.w.get(f"{pick.qid}={pick.option}", 1.0)
+        lam_d = weights.lam.get(pick.qid, 0.5)
+        contrib = pick.strength * (w_do * p - lam_d * (1.0 - p))
+        total += contrib
+        explanations.append(
+            DimensionExplanation(
+                qid=pick.qid,
+                option=pick.option,
+                prob=round(p, 4),
+                contribution=round(contrib, 4),
+            )
+        )
+    explanations.sort(key=lambda e: e.contribution, reverse=True)
+    return total, explanations
+
+
+@dataclass
+class TrainingQuery:
+    """One synthetic training query with candidate pool and relevant UID set."""
+
+    query_id: str
+    target: TargetProfile
+    candidate_uids: list[str]
+    relevant_uids: set[str]
+
+
+def learn_profile_weights(
+    bank: QuestionBank,
+    prior_weights: ProfileWeights,
+    train_queries: list[TrainingQuery],
+    verse_posteriors: dict[str, dict[str, dict[str, float]]],
+    *,
+    l2_reg: float = 0.05,
+    max_iter: int = 100,
+) -> ProfileWeights:
+    """Learn non-negative w_{d,o} and lambda_d via softmax listwise loss + L2 pull to prior."""
+    w_keys = [f"{q.qid}={opt}" for q in bank.questions for opt in q.options]
+    lam_keys = [q.qid for q in bank.questions]
+    w_idx = {k: i for i, k in enumerate(w_keys)}
+    lam_idx = {k: len(w_keys) + i for i, k in enumerate(lam_keys)}
+
+    theta0 = np.array(
+        [prior_weights.w.get(k, 1.0) for k in w_keys]
+        + [prior_weights.lam.get(k, 0.5) for k in lam_keys],
+        dtype=float,
+    )
+
+    # Precompute sparse feature matrices per query for fast optimization
+    prepared: list[tuple[np.ndarray, np.ndarray]] = []
+    n_params = len(theta0)
+    for tq in train_queries:
+        if not tq.candidate_uids or not tq.relevant_uids:
+            continue
+        rel_mask = np.array([u in tq.relevant_uids for u in tq.candidate_uids], dtype=bool)
+        if not rel_mask.any():
+            continue
+        mat = np.zeros((len(tq.candidate_uids), n_params), dtype=float)
+        for row_i, uid in enumerate(tq.candidate_uids):
+            vp = verse_posteriors.get(uid, {})
+            for pick in tq.target.picks:
+                p = float(vp.get(pick.qid, {}).get(pick.option, 0.0))
+                wk = f"{pick.qid}={pick.option}"
+                if wk in w_idx:
+                    mat[row_i, w_idx[wk]] += pick.strength * p
+                if pick.qid in lam_idx:
+                    mat[row_i, lam_idx[pick.qid]] -= pick.strength * (1.0 - p)
+        prepared.append((mat, rel_mask))
+
+    if not prepared:
+        return prior_weights
+
+    def loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        total_loss = 0.0
+        grad = np.zeros_like(theta)
+        for mat, rel_mask in prepared:
+            scores = mat @ theta
+            s_max = float(np.max(scores))
+            exp_s = np.exp(scores - s_max)
+            denom = float(np.sum(exp_s))
+            rel_sum = float(np.sum(exp_s[rel_mask]))
+            total_loss += -math.log(max(rel_sum / denom, 1e-12))
+
+            p_all = exp_s / denom
+            p_rel = np.zeros_like(exp_s)
+            p_rel[rel_mask] = exp_s[rel_mask] / max(rel_sum, 1e-12)
+            grad += mat.T @ (p_all - p_rel)
+
+        n_q = len(prepared)
+        diff = theta - theta0
+        total_loss = total_loss / n_q + 0.5 * l2_reg * float(np.dot(diff, diff))
+        grad = grad / n_q + l2_reg * diff
+        return total_loss, grad
+
+    bounds = [(0.0, None)] * n_params
+    res = minimize(
+        loss_and_grad,
+        theta0,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=bounds,
+        options={"maxiter": max_iter},
+    )
+    opt_theta = np.maximum(0.0, res.x)
+    return ProfileWeights(
+        w={k: round(float(opt_theta[w_idx[k]]), 6) for k in w_keys},
+        lam={k: round(float(opt_theta[lam_idx[k]]), 6) for k in lam_keys},
+    )
+
+
+def compute_retrieval_metrics(
+    ranked_uids_by_q: dict[str, list[str]],
+    relevant_by_q: dict[str, set[str]],
+) -> dict[str, float]:
+    """Compute Recall@1/5/8/20, MRR, and nDCG@10 across queries."""
+    recalls = {1: [], 5: [], 8: [], 20: []}
+    mrrs: list[float] = []
+    ndcgs: list[float] = []
+
+    for qid, rel in relevant_by_q.items():
+        if not rel:
+            continue
+        ranked = ranked_uids_by_q.get(qid, [])
+        for k, bucket in recalls.items():
+            hits = sum(1 for u in ranked[:k] if u in rel)
+            bucket.append(hits / len(rel))
+        rr = 0.0
+        for rank, u in enumerate(ranked, start=1):
+            if u in rel:
+                rr = 1.0 / rank
+                break
+        mrrs.append(rr)
+
+        dcg = sum(1.0 / math.log2(rank + 1) for rank, u in enumerate(ranked[:10], start=1) if u in rel)
+        idcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, min(len(rel), 10) + 1))
+        ndcgs.append(dcg / idcg if idcg > 0 else 0.0)
+
+    return {
+        "recall@1": round(float(np.mean(recalls[1])) if recalls[1] else 0.0, 4),
+        "recall@5": round(float(np.mean(recalls[5])) if recalls[5] else 0.0, 4),
+        "recall@8": round(float(np.mean(recalls[8])) if recalls[8] else 0.0, 4),
+        "recall@20": round(float(np.mean(recalls[20])) if recalls[20] else 0.0, 4),
+        "mrr": round(float(np.mean(mrrs)) if mrrs else 0.0, 4),
+        "ndcg@10": round(float(np.mean(ndcgs)) if ndcgs else 0.0, 4),
+    }
+
+
+def paired_bootstrap_ci(
+    scores_a: list[float],
+    scores_b: list[float],
+    *,
+    n_resamples: int = 2000,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    """Paired bootstrap 95% CI for mean(scores_a - scores_b). Returns (mean_diff, lo, hi)."""
+    a = np.asarray(scores_a, dtype=float)
+    b = np.asarray(scores_b, dtype=float)
+    diffs = a - b
+    if len(diffs) == 0:
+        return 0.0, 0.0, 0.0
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(diffs), size=(n_resamples, len(diffs)))
+    means = diffs[idx].mean(axis=1)
+    return (
+        round(float(diffs.mean()), 4),
+        round(float(np.percentile(means, 2.5)), 4),
+        round(float(np.percentile(means, 97.5)), 4),
+    )
+
+
+def ensure_qdrant_collection(client: Any, collection_name: str = "bhakti_verses_v1") -> None:
+    """Create Qdrant collection with named sparse vectors `profile` and `bm25` (IDF)."""
+    from qdrant_client import models
+
+    if client.collection_exists(collection_name):
+        return
+    client.create_collection(
+        collection_name=collection_name,
+        vectors_config={},
+        sparse_vectors_config={
+            "profile": models.SparseVectorParams(),
+            "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF),
+        },
+    )
+
+
+def build_bm25_sparse(text: str, vocab_size: int = 2**20) -> tuple[list[int], list[float]]:
+    """Lightweight deterministic hashed term-frequency sparse vector for Qdrant IDF BM25."""
+    import hashlib
+    import re
+
+    tokens = re.findall(r"[^\W_]+", text.lower(), flags=re.UNICODE)
+    tf: dict[int, float] = defaultdict(float)
+    for tok in tokens:
+        h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).hexdigest(), 16) % vocab_size
+        tf[h] += 1.0
+    items = sorted(tf.items())
+    return [i for i, _ in items], [v for _, v in items]
+
+
+def index_verses_to_qdrant(
+    *,
+    client: Any,
+    collection_name: str,
+    bank: QuestionBank,
+    verses: list[VerseRecord],
+    posteriors_by_uid: dict[str, dict[str, dict[str, float]]],
+    batch_size: int = 128,
+) -> int:
+    """Upsert verse profile + BM25 sparse vectors and filterable payloads into Qdrant."""
+    import uuid
+
+    from qdrant_client import models
+
+    ensure_qdrant_collection(client, collection_name)
+    points: list[Any] = []
+    total = 0
+    for v in verses:
+        p_idx, p_val = verse_sparse_vector(bank, posteriors_by_uid.get(v.uid, {}))
+        bm25_text = " ".join(
+            part for part in [v.primary_translation, v.lemmas, v.raw_iast] if part
+        )
+        b_idx, b_val = build_bm25_sparse(bm25_text)
+        point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, v.uid))
+        points.append(
+            models.PointStruct(
+                id=point_id,
+                vector={
+                    "profile": models.SparseVector(indices=p_idx, values=p_val),
+                    "bm25": models.SparseVector(indices=b_idx, values=b_val),
+                },
+                payload={
+                    "uid": v.uid,
+                    "scripture": v.scripture,
+                    "kanda": v.kanda,
+                    "sarga": str(v.sarga),
+                    "sampradaya": v.sampradaya,
+                    "canon_layer": v.canon_layer,
+                    "episode_id": v.episode_id,
+                    "posteriors": posteriors_by_uid.get(v.uid, {}),
+                },
+            )
+        )
+        if len(points) >= batch_size:
+            client.upsert(collection_name=collection_name, points=points)
+            total += len(points)
+            points = []
+    if points:
+        client.upsert(collection_name=collection_name, points=points)
+        total += len(points)
+    return total
+
+
+def query_qdrant_channel(
+    *,
+    client: Any,
+    collection_name: str,
+    using: str,
+    indices: list[int],
+    values: list[float],
+    limit: int = 20,
+    filters: dict[str, str] | None = None,
+    target: TargetProfile | None = None,
+    weights: ProfileWeights | None = None,
+) -> list[RetrievalHit]:
+    """Query one named sparse channel (`profile` or `bm25`) with pre-scoring payload filters."""
+    from qdrant_client import models
+
+    if not indices:
+        return []
+    q_filter = None
+    if filters:
+        must = [
+            models.FieldCondition(key=k, match=models.MatchValue(value=v))
+            for k, v in filters.items()
+            if v
+        ]
+        if must:
+            q_filter = models.Filter(must=must)
+
+    resp = client.query_points(
+        collection_name=collection_name,
+        query=models.SparseVector(indices=indices, values=values),
+        using=using,
+        query_filter=q_filter,
+        limit=limit,
+        with_payload=True,
+    )
+    hits: list[RetrievalHit] = []
+    for pt in resp.points:
+        pl = pt.payload or {}
+        explanations: list[DimensionExplanation] = []
+        if using == "profile" and target and weights:
+            _, explanations = score_verse_profile(target, pl.get("posteriors", {}), weights)
+        hits.append(
+            RetrievalHit(
+                uid=str(pl.get("uid", pt.id)),
+                score=float(pt.score),
+                channel="profile" if using == "profile" else "bm25",
+                scripture=str(pl.get("scripture", "")),
+                sampradaya=str(pl.get("sampradaya", "")),
+                explanations=explanations[:4],
+            )
+        )
+    return hits
+
+
+def weighted_rrf_fuse(
+    channel_hits: dict[str, list[RetrievalHit]],
+    channel_weights: dict[str, float] | None = None,
+    *,
+    k: int = 60,
+    top_n: int = 8,
+) -> list[RetrievalHit]:
+    """Deterministic weighted Reciprocal Rank Fusion over channel hits."""
+    weights = channel_weights or {"profile": 1.0, "bm25": 1.0}
+    rrf_scores: dict[str, float] = defaultdict(float)
+    meta: dict[str, RetrievalHit] = {}
+    for ch, hits in channel_hits.items():
+        w = weights.get(ch, 1.0)
+        for rank, h in enumerate(hits, start=1):
+            rrf_scores[h.uid] += w / (k + rank)
+            if h.uid not in meta or (h.explanations and not meta[h.uid].explanations):
+                meta[h.uid] = h
+
+    ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:top_n]
+    return [
+        RetrievalHit(
+            uid=uid,
+            score=round(score, 6),
+            channel="rrf",
+            scripture=meta[uid].scripture,
+            sampradaya=meta[uid].sampradaya,
+            explanations=meta[uid].explanations,
+        )
+        for uid, score in ranked
+    ]

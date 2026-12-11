@@ -1,0 +1,78 @@
+# Cloud Build pipeline: builds and deploys the ADK 2.0 Cloud Run Service + Cloud Run Pipeline Job
+# directly from GitHub (zero local Docker or laptop execution).
+substitutions:
+  _REGION: us-central1
+  _REPO: bhakti-agent
+  _SERVICE_NAME: bhakti-agent
+  _PIPELINE_JOB: bhakti-pipeline
+  _DATA_BUCKET: ${PROJECT_ID}-bhakti-data
+
+steps:
+  # 1. Build lightweight ADK 2.0 serving container
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${SHORT_SHA}
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest
+      - -f
+      - Dockerfile
+      - .
+
+  # 2. Build CPU Cloud Run Job pipeline container
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${SHORT_SHA}
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
+      - -f
+      - Dockerfile.pipeline
+      - .
+
+  # 3. Push both images to Artifact Registry
+  - name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent"]
+
+  - name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline"]
+
+  # 4. Deploy scale-to-zero ADK 2.0 Service to Cloud Run ($0/mo idle)
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE_NAME}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${SHORT_SHA}
+      - --region=${_REGION}
+      - --platform=managed
+      - --min-instances=0
+      - --max-instances=3
+      - --memory=512Mi
+      - --cpu=1
+      - --set-env-vars=QDRANT_COLLECTION=bhakti_verses_v1
+      - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest
+
+  # 5. Update CPU Cloud Run Job with GCS FUSE mount at /mnt/data
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - ${_PIPELINE_JOB}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${SHORT_SHA}
+      - --region=${_REGION}
+      - --memory=4Gi
+      - --cpu=2
+      - --task-timeout=3600s
+      - --add-volume=name=data,type=cloud-storage,bucket=${_DATA_BUCKET}
+      - --add-volume-mount=volume=data,mount-path=/mnt/data
+      - --set-env-vars=BHAKTI_DATA_DIR=/mnt/data,QDRANT_COLLECTION=bhakti_verses_v1
+      - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY

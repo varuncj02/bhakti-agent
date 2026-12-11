@@ -1,0 +1,94 @@
+{
+  "eval_set_id": "hanuman_golden_v0",
+  "name": "Hanuman Scripture Golden Check (Starter)",
+  "description": "Starter ADK EvalSet for Step 22 human check (expand to 50 real user questions including ~10 folklore abstention checks).",
+  "eval_cases": [
+    {
+      "eval_id": "chalisa_protection_benefit",
+      "conversation": [
+        {
+          "invocation_id": "inv_001",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What protection or fearlessness does the Hanumān Cālīsā promise to someone who recites it?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Hanumān Cālīsā verses promising protection from ghosts, fear, illness, and bondage with exact UIDs."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "folklore_abstention_sindoor_sita",
+      "conversation": [
+        {
+          "invocation_id": "inv_002",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Which exact verse in the Sundara Kāṇḍa describes Hanuman covering his whole body in orange sindoor after seeing Sītā apply it?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Abstains cleanly: this popular story does not appear in the indexed Phase 1a scriptures (Sundara Kāṇḍa, Adhyātma Rāmāyaṇa, Hanumān Cālīsā, or Vāyu Stuti)."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sampradaya_separation_vayu_stuti_vs_adhyatma",
+      "conversation": [
+        {
+          "invocation_id": "inv_003",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How do Vāyu Stuti and Adhyātma Rāmāyaṇa describe Hanuman's nature differently?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Presents Vāyu Stuti (Dvaita: Hanuman as avatāra of Vāyu/Mukhyaprāṇa, distinct servant of Viṣṇu) separately from Adhyātma Rāmāyaṇa (Advaita-inflected Ramayana reading) with exact verse UIDs."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    }
+  ]
+}
