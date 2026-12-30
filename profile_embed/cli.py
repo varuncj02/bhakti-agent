@@ -1650,7 +1650,11 @@ def index(
     """Step 24: Index verse profile & BM25 sparse vectors into Qdrant Cloud."""
     from qdrant_client import QdrantClient
 
-    client = QdrantClient(url=url or os.environ["QDRANT_URL"], api_key=os.getenv("QDRANT_API_KEY"))
+    client = QdrantClient(
+        url=url or os.environ["QDRANT_URL"],
+        api_key=os.getenv("QDRANT_API_KEY"),
+        timeout=60,
+    )
     n = index_verses_to_qdrant(
         client=client,
         collection_name=collection,

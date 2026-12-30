@@ -366,3 +366,23 @@ def test_cli_label_shards_large_sample_with_max_verses_per_batch(tmp_path: Path)
     chunk_files = sorted((run_dir / "batch_jobs").glob("all_p1_*flash_p0_full_g0_c*.jsonl"))
     assert len(chunk_files) == 2
 
+
+def test_qdrant_upsert_retries_on_connection_reset_and_compacts_posteriors() -> None:
+    from profile_embed.retrieval import _compact_posteriors, _upsert_with_retry
+
+    compact = _compact_posteriors({"speaker": {"hanuman": 0.98123, "narrator": 0.004, "sita": 0.014}})
+    assert compact == {"speaker": {"hanuman": 0.9812}}
+
+    client = MagicMock()
+    calls = {"n": 0}
+
+    def _flaky_upsert(**kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionResetError("[Errno 104] Connection reset by peer")
+
+    client.upsert.side_effect = _flaky_upsert
+    _upsert_with_retry(client, "bhakti_verses_v1", [{"id": 1}], max_attempts=4, base_delay_s=0.0)
+    assert calls["n"] == 3
+
+

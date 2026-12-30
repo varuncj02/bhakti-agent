@@ -286,19 +286,28 @@ def paired_bootstrap_ci(
 
 
 def ensure_qdrant_collection(client: Any, collection_name: str = "bhakti_verses_v1") -> None:
-    """Create Qdrant collection with named sparse vectors `profile` and `bm25` (IDF)."""
+    """Create Qdrant collection with named sparse vectors `profile` and `bm25` (IDF) and payload indexes."""
     from qdrant_client import models
 
-    if client.collection_exists(collection_name):
-        return
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config={},
-        sparse_vectors_config={
-            "profile": models.SparseVectorParams(),
-            "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF),
-        },
-    )
+    if not client.collection_exists(collection_name):
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config={},
+            sparse_vectors_config={
+                "profile": models.SparseVectorParams(),
+                "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF),
+            },
+        )
+    if hasattr(client, "create_payload_index"):
+        for field_name in ("scripture", "kanda", "sampradaya", "canon_layer"):
+            try:
+                client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field_name,
+                    field_schema=models.PayloadSchemaType.KEYWORD,
+                )
+            except Exception:  # noqa: BLE001, S110 - index may already exist on Qdrant Cloud
+                pass
 
 
 def build_bm25_sparse(text: str, vocab_size: int = 2**20) -> tuple[list[int], list[float]]:
@@ -315,6 +324,40 @@ def build_bm25_sparse(text: str, vocab_size: int = 2**20) -> tuple[list[int], li
     return [i for i, _ in items], [v for _, v in items]
 
 
+def _compact_posteriors(
+    verse_post: dict[str, dict[str, float]],
+    min_prob: float = 0.02,
+) -> dict[str, dict[str, float]]:
+    """Keep only non-trivial posterior probabilities (>= min_prob) to shrink Qdrant payloads."""
+    out: dict[str, dict[str, float]] = {}
+    for qid, probs in verse_post.items():
+        kept = {opt: round(float(p), 4) for opt, p in probs.items() if float(p) >= min_prob}
+        if kept:
+            out[qid] = kept
+    return out
+
+
+def _upsert_with_retry(
+    client: Any,
+    collection_name: str,
+    points: list[Any],
+    *,
+    max_attempts: int = 4,
+    base_delay_s: float = 1.0,
+) -> None:
+    """Upsert a batch of points to Qdrant with exponential backoff on transient resets/timeouts."""
+    import time
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            client.upsert(collection_name=collection_name, points=points)
+            return
+        except Exception:
+            if attempt >= max_attempts:
+                raise
+            time.sleep(base_delay_s * (2 ** (attempt - 1)))
+
+
 def index_verses_to_qdrant(
     *,
     client: Any,
@@ -322,9 +365,9 @@ def index_verses_to_qdrant(
     bank: QuestionBank,
     verses: list[VerseRecord],
     posteriors_by_uid: dict[str, dict[str, dict[str, float]]],
-    batch_size: int = 128,
+    batch_size: int = 64,
 ) -> int:
-    """Upsert verse profile + BM25 sparse vectors and filterable payloads into Qdrant."""
+    """Upsert verse profile + BM25 sparse vectors and compact filterable payloads into Qdrant."""
     import uuid
 
     from qdrant_client import models
@@ -333,7 +376,8 @@ def index_verses_to_qdrant(
     points: list[Any] = []
     total = 0
     for v in verses:
-        p_idx, p_val = verse_sparse_vector(bank, posteriors_by_uid.get(v.uid, {}))
+        v_post = posteriors_by_uid.get(v.uid, {})
+        p_idx, p_val = verse_sparse_vector(bank, v_post)
         bm25_text = " ".join(
             part for part in [v.primary_translation, v.lemmas, v.raw_iast] if part
         )
@@ -354,16 +398,16 @@ def index_verses_to_qdrant(
                     "sampradaya": v.sampradaya,
                     "canon_layer": v.canon_layer,
                     "episode_id": v.episode_id,
-                    "posteriors": posteriors_by_uid.get(v.uid, {}),
+                    "posteriors": _compact_posteriors(v_post),
                 },
             )
         )
         if len(points) >= batch_size:
-            client.upsert(collection_name=collection_name, points=points)
+            _upsert_with_retry(client, collection_name, points)
             total += len(points)
             points = []
     if points:
-        client.upsert(collection_name=collection_name, points=points)
+        _upsert_with_retry(client, collection_name, points)
         total += len(points)
     return total
 

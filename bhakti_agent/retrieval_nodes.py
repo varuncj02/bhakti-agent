@@ -55,7 +55,7 @@ def _get_qdrant_client():
     url = os.getenv("QDRANT_URL", "")
     if not url:
         return None
-    return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY"))
+    return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY"), timeout=30)
 
 
 def bm25_retrieve(ctx: Context, node_input: str) -> Event:

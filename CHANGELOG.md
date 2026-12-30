@@ -15,8 +15,10 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
 | Seed bank `p1` paraphrases + 600-verse `calib` sample | **Done** | Saved in `runs/p1a/bank.json` and `runs/p1a/samples/calib.json` |
 | Step 3: 600-verse 7-view Pass-1 Calibration Batch (`label`) | **Done** | **14/14 batches collected** (`142,800` annotations, `0` item errors); total spend **\$12.10** (`46.1%` Batch cache hit rate) |
-| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Nearly Done** | **15+ Pass-1 pass** (`rasa` jumped `Acc 0.843→0.888`, `α 0.621→0.807` after repair!); production view chosen: **`flash_p0_full` (`0.974`)** over `lite_p0_full` (`0.859`); finishing last 4/7 tiny repair batches |
-| Step 5: Pass-2 + full 3,198-verse corpus labeling & Qdrant Cloud indexing | **Ready** | Auto-sharded via `--max-verses-per-batch 700` to stay under Tier-1's 3M token cap (~$\$3.70$ remaining on `flash_p0_full`) |
+| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Done** | Pass-1 calibration + repair locked in (`flash_p0_full=0.974`) |
+| Step 5: Full 3,198-verse Pass-1 labeling & calibrated posteriors | **Done** | **10/10 chunks collected** (`$3.92`), **`108,732` calibrated posterior rows** written (`$19.55` cumulative total!) |
+| Step 6: Qdrant Cloud indexing (`index`) & Live ADK 2.0 Q&A | **Ready** | Hardened Qdrant upserts (`timeout=60`, `batch_size=64`, compact payloads, 4× exponential backoff retry on `Errno 104`) |
+| Optional Pass 2 (`q_strength`..`q_grief_doubt`, `event`) + Synthetic Eval | **Next** | Auto-gated by Pass-1 posteriors |
 | Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
 | Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
 
@@ -24,7 +26,12 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Automatic Batch Verse Sharding (`--max-verses-per-batch 700`)
+### Unreleased — Qdrant Cloud Upsert Resilience & Compact Payloads
+- Hardened `index_verses_to_qdrant` (`profile_embed/retrieval.py`): compacts stored posterior dicts (omitting `< 0.02` entries to shrink HTTP payloads ~5×), reduces `batch_size` to `64`, creates keyword payload indexes (`scripture`, `kanda`, `sampradaya`, `canon_layer`), and adds 4× exponential-backoff retry on transient `ConnectionResetError` / timeouts.
+- Set `timeout=60` on `QdrantClient` in `profile_embed/cli.py` and `timeout=30` in `bhakti_agent/retrieval_nodes.py`.
+- **Live Milestone:** Completed all 10/10 full-corpus Pass-1 chunks (`$3.92`) and wrote all **108,732 calibrated posterior rows** (`3,198 × 34`) for **\$19.55 cumulative total**.
+
+### `6a0b332` — Automatic Batch Verse Sharding (`--max-verses-per-batch 700`)
 - Added deterministic `--max-verses-per-batch` sharding (`_c0`, `_c1`, ...) to `label` in `profile_embed/cli.py` so full-corpus (`3,198`-verse) batches stay safely under Gemini Paid Tier 1's `3,000,000` single-batch/concurrent token cap.
 - Documented `gcloud` `^|^` comma escaping and chunking in `.agents/skills/cloud-pipeline-ops/SKILL.md`, and expanded offline tests to **23/23 passing**.
 - **Production Model Decision:** `calibrate` confirmed `flash_p0_full=0.974`, `flash_p1_full=0.972`, `pro_p0_full=0.876`, `lite_p0_full=0.859` -> selected **`flash_p0_full`** for full-corpus production labeling.
