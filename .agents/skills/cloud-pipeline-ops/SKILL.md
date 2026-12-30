@@ -91,8 +91,10 @@ gcloud logging read \
   --limit=60 --format="value(textPayload)"
 
 # Inspect batch checkpoints on GCS
-gcloud storage ls -lh "gs://${GOOGLE_CLOUD_PROJECT:-bhakti-agent-prod}-bhakti-data/runs/p1a/batch_jobs/"
+gcloud storage ls -l "gs://${GOOGLE_CLOUD_PROJECT:-bhakti-agent-prod}-bhakti-data/runs/p1a/batch_jobs/"
 ```
+
+> **Tier-1 Quota Note:** Gemini Paid Tier 1 caps active concurrent enqueued batch tokens at `3,000,000` per model. `label --submit-only` automatically defers extra batches for a quota-full model (`429 RESOURCE_EXHAUSTED`) while still submitting other models (`pro_p0_full`, `lite_p0_full`). Once active batches finish and are collected (`--collect`), re-run `--submit-only` to launch the next wave.
 
 ## Validation Checklist
 - `corpus.jsonl` line count matches expected canonical verses (~3,198 for Sundara Kāṇḍa alone; ~7,470 once all 4 Phase 1a texts are loaded).

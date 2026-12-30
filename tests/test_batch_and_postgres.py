@@ -208,7 +208,7 @@ def test_cli_label_submit_only_and_collect(tmp_path: Path) -> None:
             ],
         )
     assert sub_res.exit_code == 0, sub_res.output
-    assert "Submitted 1 batch jobs" in sub_res.output
+    assert "Submitted/active: 1 batch jobs" in sub_res.output
     state_file = run_dir / "batch_jobs" / "calib_p1_flash_p0_full_g0.state.json"
     assert state_file.exists()
 
@@ -255,6 +255,58 @@ def test_cli_label_submit_only_and_collect(tmp_path: Path) -> None:
     assert len((run_dir / "annotations.jsonl").read_text(encoding="utf-8").splitlines()) == 1
     assert (run_dir / "cost_ledger.jsonl").exists()
     assert json.loads(state_file.read_text(encoding="utf-8"))["ingested"] is True
+
+
+def test_cli_label_defers_quota_full_model_and_submits_other_models(tmp_path: Path) -> None:
+    runner = CliRunner()
+    corpus_file = tmp_path / "enriched.jsonl"
+    verses = _sample_verses()
+    corpus_file.write_text("\n".join(v.model_dump_json() for v in verses) + "\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+
+    assert runner.invoke(app, ["init", "--run", str(run_dir), "--corpus", str(corpus_file)]).exit_code == 0
+    assert (
+        runner.invoke(app, ["sample", "--run", str(run_dir), "--name", "calib", "--n", "2", "--min-per-text", "2"]).exit_code
+        == 0
+    )
+
+    class QuotaError(Exception):
+        code = 429
+
+    fake_client = MagicMock()
+    fake_client.files.upload.return_value = SimpleNamespace(name="files/u")
+
+    def _create_side_effect(*, model: str, src: str, config: dict):
+        if model == "gemini-3-flash-preview":
+            raise QuotaError("429 RESOURCE_EXHAUSTED concurrent tokens")
+        return SimpleNamespace(name=f"batches/{model}", state="JOB_STATE_PENDING")
+
+    fake_client.batches.create.side_effect = _create_side_effect
+
+    with patch("profile_embed.cli.make_genai_client", return_value=fake_client):
+        res = runner.invoke(
+            app,
+            [
+                "label",
+                "--run",
+                str(run_dir),
+                "--sample",
+                "calib",
+                "--views",
+                "flash_p0_full,flash_p1_full,pro_p0_full",
+                "--dims",
+                "speaker",
+                "--submit-only",
+            ],
+        )
+
+    assert res.exit_code == 0, res.output
+    assert "Submitted/active: 1 batch jobs" in res.output
+    assert "Deferred 2 batches" in res.output
+    # flash_p1_full was skipped without uploading once gemini-3-flash-preview hit 429
+    assert fake_client.files.upload.call_count == 2
+    assert (run_dir / "batch_jobs" / "calib_p1_pro_p0_full_g0.state.json").exists()
+    assert not (run_dir / "batch_jobs" / "calib_p1_flash_p0_full_g0.state.json").exists()
 
 
 def test_load_verses_to_postgres_batches_and_reconciles_stale(tmp_path: Path) -> None:

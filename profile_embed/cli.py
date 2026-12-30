@@ -695,11 +695,18 @@ def label(
     # Prepare (and submit) all batches BEFORE polling so all jobs run in parallel on Gemini Batch
     client = None if dry_run else make_genai_client()
     pending_jobs = []
+    quota_full_models: set[str] = set()
+    deferred_jobs: list[str] = []
     for vname, vspec, _g_idx, grp, schema, req_path, state_path in batch_specs:
         res_path = req_path.with_suffix(".results.jsonl")
         if state_path.exists() or res_path.exists():
             console.print(f"[cyan]Checkpoint exists[/cyan] for {req_path.name}; skipping rewrite/resubmit.")
             pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
+            continue
+
+        if not dry_run and vspec.model in quota_full_models:
+            deferred_jobs.append(req_path.name)
+            console.print(f"[yellow]DEFERRED (quota)[/yellow] {req_path.name} ({vspec.model})")
             continue
 
         sys_inst = build_labeling_system_instruction(grp, wording=vspec.wording)
@@ -730,22 +737,39 @@ def label(
         if dry_run:
             continue
 
-        state = submit_batch_async(
-            model=vspec.model,
-            requests_path=req_path,
-            state_path=state_path,
-            client=client,
-        )
+        try:
+            state = submit_batch_async(
+                model=vspec.model,
+                requests_path=req_path,
+                state_path=state_path,
+                client=client,
+            )
+        except Exception as exc:
+            err_msg = str(exc)
+            if getattr(exc, "code", None) == 429 or "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                quota_full_models.add(vspec.model)
+                deferred_jobs.append(req_path.name)
+                console.print(
+                    f"[yellow]QUOTA FULL (429)[/yellow] on {vspec.model} while submitting {req_path.name}; "
+                    "continuing with other models."
+                )
+                continue
+            raise
         console.print(f"  Submitted -> {state['job_name']}")
         pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
 
     if dry_run:
         return
     if submit_only:
-        console.print(
-            f"[bold green]Submitted {len(pending_jobs)} batch jobs.[/bold green] "
-            "Run `label --collect` later to ingest results ($0 idle compute while waiting)."
-        )
+        msg = f"[bold green]Submitted/active: {len(pending_jobs)} batch jobs.[/bold green]"
+        if deferred_jobs:
+            msg += (
+                f" [yellow]Deferred {len(deferred_jobs)} batches due to per-model concurrent token quota.[/yellow] "
+                "Wait for active batches to finish, run `--collect`, then re-run `--submit-only` for the next wave."
+            )
+        else:
+            msg += " Run `label --collect` later to ingest results ($0 idle compute while waiting)."
+        console.print(msg)
         return
 
     # Blocking wait mode: poll all submitted jobs together in parallel
