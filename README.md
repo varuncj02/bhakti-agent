@@ -1,34 +1,41 @@
 # Bhakti Agent (Google ADK 2.0 + Profile Embeddings)
 
-Scripture-grounded Q&A agent for Hanuman texts using **Profile Embeddings** (calibrated multi-view Gemini structured annotations + Dawid–Skene + Qdrant sparse RRF) and **Google ADK 2.0 Graph Workflows**, designed for **100% serverless cloud execution** (zero laptop footprint).
+Scripture-grounded Q&A agent for Hanuman texts using **Profile Embeddings** (calibrated multi-view Gemini structured annotations + Dawid–Skene + Qdrant sparse RRF) and **Google ADK 2.0 Graph Workflows**, designed for **100% serverless cloud execution** (\$0/mo idle, zero laptop footprint).
 
-See [docs/phase1_plan_adk.md](docs/phase1_plan_adk.md) for the complete Phase 1 plan, question bank specification, calibration checks, and cloud cost breakdown.
+## Key Documentation
+- **[`AGENTS.md`](AGENTS.md)** — AI coding agent instructions, hard invariants, and verification contract (plus scoped `AGENTS.md` in `bhakti_agent/`, `profile_embed/`, `pipelines/` and on-demand skills in `.agents/skills/`).
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Current implemented system architecture, cloud topology, and offline/online Mermaid diagrams.
+- **[`CHANGELOG.md`](CHANGELOG.md)** — Chronological record of shipped features/fixes and current live cloud status.
+- **[`docs/phase1_plan_adk.md`](docs/phase1_plan_adk.md)** — Original approved Phase 1 specification, seed question bank, calibration thresholds, and cost model.
 
-## Architecture
+## Package Layout
 
-- **`profile_embed/`**: Seed question bank v0 (47 questions, 9 groups, 201 options), strict flat Pydantic schemas, `google-genai` Batch API & cost ledger, Dawid–Skene EM calibration + 6 reliability checks (including Evidence Dependence Score), Qdrant sparse vector scoring + weight learning, question boosting, and `profile-embed` CLI.
-- **`bhakti_agent/`**: Google ADK 2.0 `Workflow` (`root_agent` + `app`) with parallel cached single-turn target-profile extractors, deterministic retrieval/fusion `FunctionNode`s + `JoinNode`s, Gemini 3.1 Pro grounded answering, and a deterministic `citation_gate` (UID + verbatim Sanskrit/IAST + Gemini 3.1 Flash-Lite per-claim NLI) with a bounded `"PASS"` / `"RETRY"` / `"ABSTAIN"` back-edge.
-- **`pipelines/`**: Phase 1a data acquisition, BORI + Southern Sundara Kāṇḍa 4-gram DP alignment, ByT5-Sanskrit L4 GPU enrichment (skipping Awadhi *Hanumān Cālīsā*), and Postgres loading.
-- **`infra/` + `Dockerfile*` + `cloudbuild.yaml`**: Cloud-only deployment to **Google Cloud Run** (`min-instances=0`), **Cloud Run Jobs** (CPU + L4 GPU), **GCS**, **Secret Manager**, **Qdrant Cloud Free Tier** (+ 3-day Cloud Scheduler keep-alive), and **Neon Serverless Postgres** (or Cloud SQL).
+- **`profile_embed/`**: Seed question bank v0 (47 questions, 9 groups, 201 permanent option IDs), flat Pydantic + OpenAPI Batch schemas, `google-genai` async Batch API (`--submit-only`/`--collect`) & deduped cost ledger, Dawid–Skene EM calibration + 6 reliability checks (including Evidence Dependence Score), Qdrant sparse vector scoring + L-BFGS-B weight learning, question boosting, and the `profile-embed` CLI.
+- **`bhakti_agent/`**: Google ADK 2.0 `Workflow` (`root_agent` + `app` with `ContextCacheConfig`) with parallel cached single-turn target-profile extractors, deterministic retrieval/fusion `FunctionNode`s + `JoinNode`s, Gemini 3.1 Pro grounded answering, and a deterministic `citation_gate` (UID + verbatim Sanskrit/IAST + sampradāya separation + Gemini 3.1 Flash-Lite per-claim NLI) with a bounded `"PASS"` / `"RETRY"` / `"ABSTAIN"` back-edge.
+- **`pipelines/`**: Phase 1a data acquisition, BORI (66 sargas) + Southern (68 sargas) Sundara Kāṇḍa monotonic sarga-shift & SLP1 4-gram DP alignment, optional ByT5-Sanskrit L4 GPU enrichment (skipping Awadhi *Hanumān Cālīsā*), and batched Neon Postgres loading with stale-row reconciliation.
+- **`infra/` + `Dockerfile*` + `cloudbuild*.yaml`**: Cloud-only deployment to **Google Cloud Run** (`min-instances=0`), **Cloud Run Jobs** (CPU + optional L4 GPU), **GCS**, **Secret Manager**, **Qdrant Cloud Free Tier** (+ 3-day Cloud Scheduler keep-alive), and **Neon Serverless Postgres**.
 
-## Quick Cloud Deploy
+## Quick Cloud Deploy (Cloud Shell — No Local Docker Required)
 
 ```bash
-# 1. Bootstrap GCP project, GCS bucket, Secret Manager, Cloud Run Jobs & Qdrant keep-alive
-export GOOGLE_CLOUD_PROJECT=your-project-id
+# 1. One-time GCP bootstrap (GCS bucket, Secret Manager, Cloud Run Jobs, Qdrant keep-alive)
+export GOOGLE_CLOUD_PROJECT=bhakti-agent-prod
 export GOOGLE_CLOUD_LOCATION=us-central1
 bash infra/setup_cloud.sh
 
-# 2. Build & deploy directly from GitHub via Cloud Build (no local Docker required)
+# 2. Full parallel deploy (ADK 2.0 Service + CPU Pipeline Job)
 gcloud builds submit --config cloudbuild.yaml .
 
-# Or deploy the ADK 2.0 agent directly via ADK CLI:
-adk deploy cloud_run \
-  --project=$GOOGLE_CLOUD_PROJECT \
-  --region=$GOOGLE_CLOUD_LOCATION \
-  --service_name=bhakti-agent \
-  --app_name=bhakti_agent \
-  --with_ui \
-  bhakti_agent/ \
-  -- --min-instances=0 --max-instances=3 --memory=512Mi
+# Or fast pipeline-only deploy (~1m15s, skips bhakti-agent service)
+gcloud builds submit --config cloudbuild.pipeline.yaml .
+
+# 3. Open authenticated ADK 2.0 Web UI via Cloud Shell Web Preview (port 8080)
+gcloud run services proxy bhakti-agent --region=us-central1 --port=8080
+```
+
+## Local Verification
+
+```bash
+.venv/bin/ruff check profile_embed bhakti_agent pipelines tests
+.venv/bin/pytest -v
 ```

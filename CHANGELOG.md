@@ -1,0 +1,61 @@
+# Changelog & Live Cloud Status
+
+All notable architectural changes, bug fixes, and cloud deployment milestones for **Bhakti Agent**.
+
+---
+
+## Current Live Cloud Status (`bhakti-agent-prod`, `us-central1`)
+
+| Component / Milestone | Status | Notes |
+|---|---|---|
+| GCP infra (`Secret Manager`, `Artifact Registry`, GCS bucket, `qdrant-keepalive` scheduler) | **Live** | `gs://bhakti-agent-prod-bhakti-data`, 3-day Qdrant keep-alive active |
+| Cloud Run ADK 2.0 Service (`bhakti-agent`) | **Deployed** | Private authenticated service, `min-instances=0`, `512Mi` RAM |
+| Cloud Run CPU Pipeline Job (`bhakti-pipeline`) | **Deployed** | Fast pipeline-only deploy (`cloudbuild.pipeline.yaml`, ~1m14s) |
+| Phase 1a Sundara Kāṇḍa download, parse & alignment | **Done** | **3,198** deduplicated verses in `runs/p1a/corpus.jsonl` |
+| Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
+| Seed bank `p1` paraphrases + 600-verse `calib` sample | **Done** | Saved in `runs/p1a/bank.json` and `runs/p1a/samples/calib.json` |
+| Step 3: 600-verse 7-view Calibration Batch (`label --submit-only`) | **In Progress** | Debugging execution `bhakti-pipeline-xs5tj` |
+| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Pending** | Runs after `label --collect` reaches 14/14 |
+| Step 5: Full-corpus labeling, synthetic eval & Qdrant Cloud indexing | **Pending** | Unlocks live grounded Q&A in `bhakti-agent` |
+| Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
+| Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
+
+---
+
+## Implemented Changes (Chronological)
+
+### Unreleased — AI-Ready Repository Pack
+- Added canonical root [`AGENTS.md`](AGENTS.md) + `CLAUDE.md` pointer and package-scoped rules (`bhakti_agent/AGENTS.md`, `profile_embed/AGENTS.md`, `pipelines/AGENTS.md`).
+- Added 3 progressive-disclosure workspace skills under `.agents/skills/`: `cloud-pipeline-ops`, `adk-agent-eval`, and `phase1-corpus-ingestion`.
+- Added living [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and this [`CHANGELOG.md`](CHANGELOG.md), and refreshed [`README.md`](README.md).
+
+### `f8421e0` — Async Gemini Batch Submit/Collect, OpenAPI Schema Fix, Cost Tracking, Postgres Reconciliation & Fast Pipeline Build
+- **Async Batch Orchestration (`profile_embed/llm_gemini.py`, `profile_embed/cli.py`):** Added `submit_batch_async()`, `poll_batch_once()`, `mark_batch_ingested()`, and `--submit-only` / `--collect` flags across `label`, `synth`, `target`, and `pool` so multi-view batches run in parallel on Google's Batch servers without hitting Cloud Run's 1h job timeout or paying idle polling compute.
+- **Gemini Batch OpenAPI Schema Fix (`pydantic_to_gemini_schema`):** Inlines Pydantic `$defs`/`$ref`, uppercases OpenAPI types, emits `propertyOrdering`, and strips `additionalProperties` for REST Batch JSONL compatibility.
+- **Fault-Tolerant Collection & Batch Cost Ledger:** Tolerates individual malformed/errored batch response lines during ingestion and logs exact deduped batch token usage (including `thoughtsTokenCount`) via `record_batch_results_cost()`.
+- **GCS FUSE Write Safety:** Thread-locked `CostLedger` and refactored `paraphrase` so worker threads return usage metadata for sequential main-thread ledger writes.
+- **Neon Postgres Batching & Stale Cleanup (`pipelines/load_postgres.py`):** Switched to 500-row `executemany` chunks and automatic `DELETE FROM verses WHERE NOT (uid = ANY(%s))` reconciliation (pruned ~1,690 stale rows in 5.57s).
+- **Cloud Build Speedups:** Added `cloudbuild.pipeline.yaml` (reduced pipeline deploys from ~5m19s to **1m14s**) and parallelized `agent`/`pipeline` steps in `cloudbuild.yaml` via `waitFor`.
+- **Tests:** Expanded offline test suite to **20/20 passing** (`tests/test_batch_and_postgres.py`).
+
+### `0aa4271` — BORI–Southern Sarga-Shift & SLP1 Sandhi Alignment, `run-prep`, Docker Layer Caching
+- Implemented monotonic sarga-shift matching (66 BORI sargas vs 68 Southern sargas) + SLP1 normalization (`M->m`, `H->s`, `cC->tS`) and stripped stray `--` segments, deduplicating Sundara Kāṇḍa cleanly from `4,888` down to **`3,198`** verses.
+- Added single-container `profile-embed run-prep` (`parse -> load-postgres -> init -> paraphrase -> sample`), 8-worker concurrent `paraphrase`, and `--cache-from` Docker layer caching.
+
+### `ac19211` — Strict UID Uniqueness & Non-Empty Segment Guards
+- Guaranteed strictly unique verse UIDs and filtered empty segments in `pipelines/parse_and_align.py` and `profile_embed/cli.py`.
+
+### `eddaeb2` — Gemini `v1beta`, GRETIL Suffix Parser & `valmikiramayan.net` `sundarasans` Fix
+- Set `GOOGLE_GENAI_API_VERSION=v1beta` to fix `404 NOT_FOUND` on `gemini-3-flash-preview` / `gemini-3.1-pro-preview` under `google-genai 3.9+`.
+- Fixed GRETIL parser for suffix `R_5,SSS.VVV` markers and switched Southern parser/downloader to `sundarasans{1..68}.htm` with Cloudflare challenge detection on `sanskritdocuments.org`.
+
+### `352e5ef` — Cloud Run Job Native CLI Subcommands
+- Exposed `download`, `parse`, and `load-postgres` directly on the `profile-embed` Typer CLI so every stage runs via `gcloud run jobs execute --args=...` (no `--command` flag required).
+
+### `88f1254`, `6f7ea63`, `82ed26e` — Cloud Build & Cloud Run GPU Config Fixes
+- Added `--no-gpu-zonal-redundancy` to `cloudbuild.gpu.yaml`, replaced `${SHORT_SHA}` with `${BUILD_ID}`, and removed nested bucket substitutions in Cloud Build configs.
+
+### `008c458` & `4266d2a` — Initial Full Implementation of Phase 1a/1b & Google ADK 2.0 Agent
+- Built complete `profile_embed/` package (47-question / 201-option seed bank v0, flat schemas, 7 Gemini views, Dawid–Skene EM + 6 reliability checks, Qdrant sparse scoring + L-BFGS-B weight learning, 5-system bootstrap eval, question boosting, 26-step CLI).
+- Built Google ADK 2.0 `Workflow` agent (`bhakti_agent/`) with cached parallel target profilers, Qdrant+Neon retrieval/hydration nodes, Gemini 3.1 Pro answerer, and deterministic + Flash-Lite NLI `citation_gate` with bounded retry/abstain routing.
+- Added all Phase 1a parsers, ByT5-Sanskrit GPU enricher, GCP bootstrap script (`infra/setup_cloud.sh`), Dockerfiles, golden ADK evalset, and 16 core offline tests.
