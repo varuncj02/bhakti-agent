@@ -54,13 +54,20 @@ def test_flat_schemas_have_no_anyof_and_case_insensitive_norm() -> None:
     assert len(groups) == 3
     assert all(len(g) <= 20 for g in groups)
 
+    from bhakti_agent.schemas import GroundedAnswer
+
     lbl_schema = build_label_group_schema(groups[0])
     lbl_json = json.dumps(lbl_schema.model_json_schema())
     assert '"anyOf"' not in lbl_json
+    assert '"additionalProperties"' not in lbl_json
 
     tgt_schema = build_target_profile_schema(groups[0])
     tgt_json = json.dumps(tgt_schema.model_json_schema())
     assert '"anyOf"' not in tgt_json
+    assert '"additionalProperties"' not in tgt_json
+
+    ans_json = json.dumps(GroundedAnswer.model_json_schema())
+    assert '"additionalProperties"' not in ans_json
 
     q = bank.by_id("speaker")
     assert normalize_answer("HANUMAN", q) == ("hanuman", "ok")

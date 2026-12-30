@@ -14,7 +14,7 @@ from typing import Any
 from google.adk import Agent, Context, Event, Workflow
 from google.adk.agents.context_cache_config import ContextCacheConfig
 from google.adk.apps import App
-from google.adk.workflow import JoinNode
+from google.adk.workflow import DEFAULT_ROUTE, JoinNode
 from google.genai import types
 
 from bhakti_agent.citation_gate import prune_or_abstain, verify_grounded_answer
@@ -166,6 +166,7 @@ def build_bhakti_workflow() -> Workflow:
                 "PASS": emit_answer,
                 "RETRY": answer_agent,
                 "ABSTAIN": abstain_or_prune,
+                DEFAULT_ROUTE: abstain_or_prune,
             },
         )
     )

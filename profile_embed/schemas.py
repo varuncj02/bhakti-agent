@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, Field, create_model
 
 from profile_embed.models import QuestionSpec
 
@@ -20,6 +20,8 @@ def build_label_group_schema(
     """Compile a list of up to 20 questions into a flat Pydantic model.
 
     Each question field holds `{answer: Literal[...options, "unclear"], evidence: list[int]}`.
+    Avoids `extra="forbid"` because Gemini Developer API rejects `additionalProperties`
+    inside `generation_config.response_schema`.
     """
     fields: dict[str, tuple[type, object]] = {}
     for q in questions:
@@ -27,7 +29,6 @@ def build_label_group_schema(
         answer_literal = Literal[allowed]  # type: ignore[valid-type]
         item_model = create_model(
             f"Ans_{q.qid}",
-            __config__=ConfigDict(extra="forbid"),
             answer=(answer_literal, Field(description=f"Allowed option or 'unclear' for {q.qid}")),
             evidence=(
                 list[int],
@@ -40,7 +41,7 @@ def build_label_group_schema(
             ),
         )
         fields[q.qid] = (item_model, Field(description=q.prompt_question))
-    return create_model(model_name, __config__=ConfigDict(extra="forbid"), **fields)
+    return create_model(model_name, **fields)
 
 
 def build_target_profile_schema(
@@ -57,7 +58,6 @@ def build_target_profile_schema(
         opt_literal = Literal[allowed]  # type: ignore[valid-type]
         item_model = create_model(
             f"Pick_{q.qid}",
-            __config__=ConfigDict(extra="forbid"),
             option=(
                 opt_literal,
                 Field(description=f"Desired option for a matching verse, or 'unspecified' for {q.qid}"),
@@ -68,7 +68,7 @@ def build_target_profile_schema(
             ),
         )
         fields[q.qid] = (item_model, Field(description=q.prompt_question))
-    return create_model(model_name, __config__=ConfigDict(extra="forbid"), **fields)
+    return create_model(model_name, **fields)
 
 
 def normalize_answer(raw_answer: str, q: QuestionSpec) -> tuple[str, str]:

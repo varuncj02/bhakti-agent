@@ -26,7 +26,12 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Qdrant Cloud Upsert Resilience & Compact Payloads
+### Unreleased — Live ADK `response_schema` Fix (`additionalProperties`), `DEFAULT_ROUTE` & Fast Agent Build
+- Removed `ConfigDict(extra="forbid")` from `build_label_group_schema` and `build_target_profile_schema` (`profile_embed/schemas.py`) so Gemini Developer API (`v1beta`) accepts `profile_group_1/2/3` structured outputs without `400 INVALID_ARGUMENT: Unknown name "additional_properties"`.
+- Added `DEFAULT_ROUTE: abstain_or_prune` fallback to `citation_gate` in `bhakti_agent/agent.py` (clears ADK 2.17 Web UI `[NO DEFAULT]` warning).
+- Added fast agent-only [`cloudbuild.agent.yaml`](cloudbuild.agent.yaml) and mounted GCS read-only at `/mnt/data` on `bhakti-agent` so live queries load the repaired `bank.json` and calibrated `weights_prior.json`.
+
+### `87281f5` & `e673beb` — Qdrant Cloud Upsert Resilience & Compact Payloads
 - Hardened `index_verses_to_qdrant` (`profile_embed/retrieval.py`): compacts stored posterior dicts (omitting `< 0.02` entries to shrink HTTP payloads ~5×), reduces `batch_size` to `64`, creates keyword payload indexes (`scripture`, `kanda`, `sampradaya`, `canon_layer`), and adds 4× exponential-backoff retry on transient `ConnectionResetError` / timeouts.
 - Set `timeout=60` on `QdrantClient` in `profile_embed/cli.py` and `timeout=30` in `bhakti_agent/retrieval_nodes.py`.
 - **Live Milestone:** Completed all 10/10 full-corpus Pass-1 chunks (`$3.92`) and wrote all **108,732 calibrated posterior rows** (`3,198 × 34`) for **\$19.55 cumulative total**.

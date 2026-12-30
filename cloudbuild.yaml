@@ -77,7 +77,9 @@ steps:
       - --max-instances=3
       - --memory=512Mi
       - --cpu=1
-      - --set-env-vars=QDRANT_COLLECTION=bhakti_verses_v1,GOOGLE_GENAI_API_VERSION=v1beta
+      - --add-volume=name=data,type=cloud-storage,bucket=${PROJECT_ID}-bhakti-data,readonly=true
+      - --add-volume-mount=volume=data,mount-path=/mnt/data
+      - --set-env-vars=QDRANT_COLLECTION=bhakti_verses_v1,GOOGLE_GENAI_API_VERSION=v1beta,BHAKTI_BANK_PATH=/mnt/data/runs/p1a/bank.json,BHAKTI_WEIGHTS_PATH=/mnt/data/runs/p1a/weights_prior.json
       - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest
 
   # 5. Update CPU Cloud Run Job with GCS FUSE mount at /mnt/data
