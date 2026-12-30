@@ -500,11 +500,14 @@ def label(
     submit_only: Annotated[bool, typer.Option("--submit-only")] = False,
     collect: Annotated[bool, typer.Option("--collect")] = False,
     poll_interval: Annotated[int, typer.Option("--poll-interval")] = 30,
+    max_verses_per_batch: Annotated[int, typer.Option("--max-verses-per-batch")] = 700,
 ) -> None:
     """Steps 6, 10, 12, 14, 20: Prepare, submit, and collect resumable Gemini Batch labeling jobs.
 
     Use `--submit-only` to submit all batches in ~20s and exit ($0 idle Cloud Run time),
     then run `--collect` to download completed batches, ingest annotations, and log costs.
+    Large samples (> `--max-verses-per-batch`, default 700) are deterministically sharded
+    into `_c0`, `_c1`, ... chunks so each batch stays safely under Gemini Tier-1's 3M token cap.
     """
     import time
 
@@ -626,7 +629,7 @@ def label(
             console.print(f"  Logged batch cost: ${usd:.4f} ({model_name})")
         return written, parse_errors
 
-    # Build the list of (vname, vspec, g_idx, grp, schema, req_path, state_path) tasks
+    # Build deterministic list of (vname, vspec, g_idx, grp, schema, req_path, state_path, v_chunk) tasks
     import hashlib
 
     dim_tag = ""
@@ -634,14 +637,21 @@ def label(
         digest = hashlib.sha256(",".join(sorted(dim_filter)).encode("utf-8")).hexdigest()[:6]
         dim_tag = f"_d{len(dim_filter)}_{digest}"
 
+    chunk_size = max(1, max_verses_per_batch)
+    verse_chunks = [
+        selected_verses[i : i + chunk_size] for i in range(0, len(selected_verses), chunk_size)
+    ] or [[]]
+
     batch_specs = []
     for vname in view_names:
         vspec = DEFAULT_VIEWS[vname]
         for g_idx, grp in enumerate(call_groups):
             schema = build_label_group_schema(grp, model_name=f"LblP{pass_num}G{g_idx}")
-            req_path = jobs_dir / f"{sample_name}_p{pass_num}{dim_tag}_{vname}_g{g_idx}.jsonl"
-            state_path = req_path.with_suffix(".state.json")
-            batch_specs.append((vname, vspec, g_idx, grp, schema, req_path, state_path))
+            for c_idx, v_chunk in enumerate(verse_chunks):
+                chunk_tag = f"_c{c_idx}" if len(verse_chunks) > 1 else ""
+                req_path = jobs_dir / f"{sample_name}_p{pass_num}{dim_tag}_{vname}_g{g_idx}{chunk_tag}.jsonl"
+                state_path = req_path.with_suffix(".state.json")
+                batch_specs.append((vname, vspec, g_idx, grp, schema, req_path, state_path, v_chunk))
 
     # Collect-only mode: poll every submitted batch once and ingest completed ones
     if collect:
@@ -653,7 +663,7 @@ def label(
         total_rows = 0
         total_errors = 0
 
-        for vname, vspec, _g_idx, grp, schema, req_path, state_path in batch_specs:
+        for vname, vspec, _g_idx, grp, schema, req_path, state_path, v_chunk in batch_specs:
             if state_path.exists():
                 prev_state = json.loads(state_path.read_text(encoding="utf-8"))
                 if prev_state.get("ingested"):
@@ -666,6 +676,9 @@ def label(
                 client=client,
             )
             if status == "missing":
+                if v_chunk and all((v.uid, q.qid, vname) in existing for v in v_chunk for q in grp):
+                    collected_jobs += 1
+                    continue
                 missing_jobs += 1
                 console.print(f"[dim]MISSING[/dim] {req_path.name} (not submitted)")
             elif status == "running":
@@ -704,7 +717,7 @@ def label(
     pending_jobs = []
     quota_full_models: set[str] = set()
     deferred_jobs: list[str] = []
-    for vname, vspec, _g_idx, grp, schema, req_path, state_path in batch_specs:
+    for vname, vspec, _g_idx, grp, schema, req_path, state_path, v_chunk in batch_specs:
         res_path = req_path.with_suffix(".results.jsonl")
         if state_path.exists() or res_path.exists():
             console.print(f"[cyan]Checkpoint exists[/cyan] for {req_path.name}; skipping rewrite/resubmit.")
@@ -718,7 +731,7 @@ def label(
 
         sys_inst = build_labeling_system_instruction(grp, wording=vspec.wording)
         items: list[tuple[str, str]] = []
-        for v in selected_verses:
+        for v in v_chunk:
             if all((v.uid, q.qid, vname) in existing for q in grp):
                 continue
             pos = by_idx[v.uid]

@@ -94,7 +94,9 @@ gcloud logging read \
 gcloud storage ls -l "gs://${GOOGLE_CLOUD_PROJECT:-bhakti-agent-prod}-bhakti-data/runs/p1a/batch_jobs/"
 ```
 
-> **Tier-1 Quota Note:** Gemini Paid Tier 1 caps active concurrent enqueued batch tokens at `3,000,000` per model. `label --submit-only` automatically defers extra batches for a quota-full model (`429 RESOURCE_EXHAUSTED`) while still submitting other models (`pro_p0_full`, `lite_p0_full`). Once active batches finish and are collected (`--collect`), re-run `--submit-only` to launch the next wave.
+> **Tier-1 Quota & Escaping Notes:**
+> - Gemini Paid Tier 1 caps active concurrent enqueued batch tokens at `3,000,000` per model. `label --submit-only` automatically shards large samples (`--max-verses-per-batch`, default `700`) into `_c0`, `_c1`, ... chunks and defers extra batches for a quota-full model (`429 RESOURCE_EXHAUSTED`) while still submitting other models. Once active batches finish and are collected (`--collect`), re-run `--submit-only` to launch the next wave.
+> - Whenever a CLI option value contains commas (e.g. `--dims a,b,c`), use `gcloud`'s `^|^` delimiter: `--args="^|^label|--run|/mnt/data/runs/p1a|--dims|a,b,c|--submit-only"`.
 
 ## Validation Checklist
 - `corpus.jsonl` line count matches expected canonical verses (~3,198 for Sundara Kāṇḍa alone; ~7,470 once all 4 Phase 1a texts are loaded).

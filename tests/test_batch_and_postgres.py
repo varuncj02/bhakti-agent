@@ -334,3 +334,35 @@ def test_load_verses_to_postgres_batches_and_reconciles_stale(tmp_path: Path) ->
     assert len(delete_calls) == 1
     assert delete_calls[0].args[1] == ([v.uid for v in verses],)
     mock_conn.commit.assert_called_once()
+
+
+def test_cli_label_shards_large_sample_with_max_verses_per_batch(tmp_path: Path) -> None:
+    runner = CliRunner()
+    corpus_file = tmp_path / "enriched.jsonl"
+    verses = _sample_verses()
+    corpus_file.write_text("\n".join(v.model_dump_json() for v in verses) + "\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+
+    assert runner.invoke(app, ["init", "--run", str(run_dir), "--corpus", str(corpus_file)]).exit_code == 0
+
+    res = runner.invoke(
+        app,
+        [
+            "label",
+            "--run",
+            str(run_dir),
+            "--sample",
+            "all",
+            "--views",
+            "flash_p0_full",
+            "--dims",
+            "speaker",
+            "--max-verses-per-batch",
+            "1",
+            "--dry-run",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    chunk_files = sorted((run_dir / "batch_jobs").glob("all_p1_*flash_p0_full_g0_c*.jsonl"))
+    assert len(chunk_files) == 2
+

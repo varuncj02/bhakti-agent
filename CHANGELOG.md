@@ -15,8 +15,8 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
 | Seed bank `p1` paraphrases + 600-verse `calib` sample | **Done** | Saved in `runs/p1a/bank.json` and `runs/p1a/samples/calib.json` |
 | Step 3: 600-verse 7-view Pass-1 Calibration Batch (`label`) | **Done** | **14/14 batches collected** (`142,800` annotations, `0` item errors); total spend **\$12.10** (`46.1%` Batch cache hit rate) |
-| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **In Progress** | Fixed 4 calibration-rule edge cases; ready to re-calibrate (~14 Pass-1 pass, 5 genuine repair, 15 `hold_enrich`, 13 `pending` Pass 2) |
-| Step 5: Pass-2 labeling, full-corpus labeling & Qdrant Cloud indexing | **Pending** | Full 3,198-verse `flash_p0_full` labeling est. ~\$4.50; unlocks live grounded Q&A in `bhakti-agent` |
+| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Nearly Done** | **15+ Pass-1 pass** (`rasa` jumped `Acc 0.843→0.888`, `α 0.621→0.807` after repair!); production view chosen: **`flash_p0_full` (`0.974`)** over `lite_p0_full` (`0.859`); finishing last 4/7 tiny repair batches |
+| Step 5: Pass-2 + full 3,198-verse corpus labeling & Qdrant Cloud indexing | **Ready** | Auto-sharded via `--max-verses-per-batch 700` to stay under Tier-1's 3M token cap (~$\$3.70$ remaining on `flash_p0_full`) |
 | Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
 | Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
 
@@ -24,7 +24,12 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Calibration Edge-Case Fixes & `--dims` Batch Namespacing
+### Unreleased — Automatic Batch Verse Sharding (`--max-verses-per-batch 700`)
+- Added deterministic `--max-verses-per-batch` sharding (`_c0`, `_c1`, ...) to `label` in `profile_embed/cli.py` so full-corpus (`3,198`-verse) batches stay safely under Gemini Paid Tier 1's `3,000,000` single-batch/concurrent token cap.
+- Documented `gcloud` `^|^` comma escaping and chunking in `.agents/skills/cloud-pipeline-ops/SKILL.md`, and expanded offline tests to **23/23 passing**.
+- **Production Model Decision:** `calibrate` confirmed `flash_p0_full=0.974`, `flash_p1_full=0.972`, `pro_p0_full=0.876`, `lite_p0_full=0.859` -> selected **`flash_p0_full`** for full-corpus production labeling.
+
+### `2d43ddd` — Calibration Edge-Case Fixes & `--dims` Batch Namespacing
 - **Calibration Rules (`profile_embed/calibration.py`):**
   - Unlabeled questions (e.g. Pass-2 dims before Pass 2 runs) now report `action="pending"` instead of `repair`.
   - Rare / other-scripture questions with `support < 5` immediately report `action="hold_enrich"` instead of triggering `repair` on degenerate `alpha`/`EDS` metrics.
