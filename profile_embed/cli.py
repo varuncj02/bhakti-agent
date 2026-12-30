@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -31,7 +31,11 @@ from profile_embed.llm_gemini import (
     VOTING_VIEWS,
     CostLedger,
     generate_structured_sync,
-    submit_and_wait_batch,
+    make_genai_client,
+    mark_batch_ingested,
+    poll_batch_once,
+    record_batch_results_cost,
+    submit_batch_async,
     write_batch_jsonl,
 )
 from profile_embed.models import (
@@ -378,22 +382,34 @@ def paraphrase(
         and (target_dims is not None or "p1" not in q.paraphrases)
     ]
 
-    def _one(q: QuestionSpec) -> tuple[str, str]:
+    def _one(q: QuestionSpec) -> tuple[str, str, dict[str, int]]:
+        usage: dict[str, int] = {}
         res = generate_structured_sync(
             model=model,
             system_instruction="Rewrite this annotation question with different wording while preserving its exact meaning and scope.",
             user_prompt=f"Question: {q.prompt_question}\nDefinition: {q.definition}",
             response_schema=_ParaphraseOut,
             thinking_level="LOW",
-            ledger=ledger,
+            ledger=None,
             stage="paraphrase",
+            usage_out=usage,
         )
-        return q.qid, res.paraphrase_p1.strip()
+        return q.qid, res.paraphrase_p1.strip(), usage
 
     if todo:
         with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as ex:
-            for qid, p1 in ex.map(_one, todo):
-                bank.by_id(qid).paraphrases["p1"] = p1
+            results = list(ex.map(_one, todo))
+        for qid, p1, usage in results:
+            bank.by_id(qid).paraphrases["p1"] = p1
+            if usage:
+                ledger.record(
+                    stage="paraphrase",
+                    model=model,
+                    input_tokens=usage.get("input_tokens", 0),
+                    cached_tokens=usage.get("cached_tokens", 0),
+                    output_tokens=usage.get("output_tokens", 0),
+                    is_batch=False,
+                )
 
     _save_bank(run, bank)
     console.print(f"[green]Generated p1 paraphrases[/green] for {len(todo)} questions.")
@@ -481,8 +497,20 @@ def label(
     dims: Annotated[str, typer.Option("--dims")] = "",
     statuses: Annotated[str, typer.Option("--statuses")] = "active,repaired",
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    submit_only: Annotated[bool, typer.Option("--submit-only")] = False,
+    collect: Annotated[bool, typer.Option("--collect")] = False,
+    poll_interval: Annotated[int, typer.Option("--poll-interval")] = 30,
 ) -> None:
-    """Steps 6, 10, 12, 14, 20: Prepare and submit resumable Gemini Batch labeling jobs with Pass 2 gating."""
+    """Steps 6, 10, 12, 14, 20: Prepare, submit, and collect resumable Gemini Batch labeling jobs.
+
+    Use `--submit-only` to submit all batches in ~20s and exit ($0 idle Cloud Run time),
+    then run `--collect` to download completed batches, ingest annotations, and log costs.
+    """
+    import time
+
+    if submit_only and collect:
+        raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
+
     bank = _load_bank(run)
     verses = _load_verses(run)
     target_uids = (
@@ -498,6 +526,7 @@ def label(
     post_by_uid = _load_posteriors_by_uid(run) if pass_num == 2 else {}
     by_idx = {v.uid: i for i, v in enumerate(verses)}
     selected_verses = [v for v in verses if v.uid in target_uids]
+    verse_lookup = {v.uid: v for v in selected_verses}
 
     selected_qs = [
         q
@@ -511,10 +540,11 @@ def label(
     jobs_dir = run / "batch_jobs"
     jobs_dir.mkdir(exist_ok=True)
     ann_path = run / "annotations.jsonl"
+    ledger = CostLedger(run / "cost_ledger.jsonl")
 
-    # For Pass 2, automatically close gates without API calls
+    # For Pass 2, automatically close gates without API calls (unless we are only collecting)
     closed_defaults = 0
-    if pass_num == 2:
+    if pass_num == 2 and not collect:
         with ann_path.open("a", encoding="utf-8") as af:
             for v in selected_verses:
                 vp = post_by_uid.get(v.uid, {})
@@ -538,70 +568,219 @@ def label(
         if closed_defaults:
             console.print(f"[cyan]Pass 2 gating[/cyan]: auto-filled {closed_defaults} closed-gate defaults (0 API calls).")
 
+    def _ingest_results(
+        *,
+        res_path: Path,
+        state_path: Path,
+        state: dict,
+        vname: str,
+        model_name: str,
+        grp: list[QuestionSpec],
+        schema: type[BaseModel],
+    ) -> tuple[int, int]:
+        written = 0
+        parse_errors = 0
+        with res_path.open("r", encoding="utf-8") as rf, ann_path.open("a", encoding="utf-8") as af:
+            for line in rf:
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                uid = rec.get("key", "")
+                if rec.get("error") or not rec.get("response"):
+                    parse_errors += 1
+                    continue
+                try:
+                    parsed = schema.model_validate_json(_extract_batch_text(rec))
+                except (ValidationError, ValueError, KeyError, IndexError):
+                    parse_errors += 1
+                    continue
+                n_seg = len(verse_lookup[uid].segments) if uid in verse_lookup else 0
+                for q in grp:
+                    if (uid, q.qid, vname) in existing:
+                        continue
+                    item = getattr(parsed, q.qid)
+                    norm_ans, status = normalize_answer(item.answer, q)
+                    ev_ok = validate_evidence(norm_ans, item.evidence, n_seg, q)
+                    row = AnnotationRow(
+                        uid=uid,
+                        qid=q.qid,
+                        view=vname,
+                        answer=norm_ans,
+                        raw_answer=item.answer,
+                        evidence=item.evidence,
+                        evidence_valid=ev_ok,
+                        status=status,  # type: ignore[arg-type]
+                    )
+                    af.write(row.model_dump_json() + "\n")
+                    existing.add((uid, q.qid, vname))
+                    written += 1
+        usd = record_batch_results_cost(
+            results_path=res_path,
+            ledger=ledger,
+            stage=f"label_{sample_name}_p{pass_num}",
+            model=model_name,
+            job_id=state.get("job_name") or res_path.stem,
+        )
+        mark_batch_ingested(state_path)
+        if usd > 0:
+            console.print(f"  Logged batch cost: ${usd:.4f} ({model_name})")
+        return written, parse_errors
+
+    # Build the list of (vname, vspec, g_idx, grp, schema, req_path, state_path) tasks
+    batch_specs = []
     for vname in view_names:
         vspec = DEFAULT_VIEWS[vname]
         for g_idx, grp in enumerate(call_groups):
             schema = build_label_group_schema(grp, model_name=f"LblP{pass_num}G{g_idx}")
-            sys_inst = build_labeling_system_instruction(grp, wording=vspec.wording)
-            items: list[tuple[str, str]] = []
-            for v in selected_verses:
-                if all((v.uid, q.qid, vname) in existing for q in grp):
-                    continue
-                pos = by_idx[v.uid]
-                prompt = render_verse_prompt(
-                    v,
-                    mode=vspec.input_mode,
-                    prev_verses=verses[max(0, pos - 2) : pos],
-                    next_verses=verses[pos + 1 : pos + 3],
-                )
-                items.append((v.uid, prompt))
-
-            if not items:
-                continue
-
             req_path = jobs_dir / f"{sample_name}_p{pass_num}_{vname}_g{g_idx}.jsonl"
-            write_batch_jsonl(
-                requests_path=req_path,
-                items=items,
-                system_instruction=sys_inst,
-                response_schema=schema,
-                thinking_level="LOW",
-            )
-            console.print(f"Prepared {req_path.name}: {len(items)} requests ({vspec.model})")
-            if dry_run:
-                continue
+            state_path = req_path.with_suffix(".state.json")
+            batch_specs.append((vname, vspec, g_idx, grp, schema, req_path, state_path))
 
-            res_path = submit_and_wait_batch(
-                model=vspec.model,
+    # Collect-only mode: poll every submitted batch once and ingest completed ones
+    if collect:
+        client = make_genai_client()
+        collected_jobs = 0
+        running_jobs = 0
+        failed_jobs = 0
+        missing_jobs = 0
+        total_rows = 0
+        total_errors = 0
+
+        for vname, vspec, _g_idx, grp, schema, req_path, state_path in batch_specs:
+            if state_path.exists():
+                prev_state = json.loads(state_path.read_text(encoding="utf-8"))
+                if prev_state.get("ingested"):
+                    collected_jobs += 1
+                    continue
+
+            status, res_path, state = poll_batch_once(
                 requests_path=req_path,
-                state_path=req_path.with_suffix(".state.json"),
+                state_path=state_path,
+                client=client,
             )
-            verse_lookup = {v.uid: v for v in selected_verses}
-            with res_path.open("r", encoding="utf-8") as rf, ann_path.open("a", encoding="utf-8") as af:
-                for line in rf:
-                    if not line.strip():
-                        continue
-                    rec = json.loads(line)
-                    uid = rec.get("key", "")
-                    parsed = schema.model_validate_json(_extract_batch_text(rec))
-                    n_seg = len(verse_lookup[uid].segments) if uid in verse_lookup else 0
-                    for q in grp:
-                        if (uid, q.qid, vname) in existing:
-                            continue
-                        item = getattr(parsed, q.qid)
-                        norm_ans, status = normalize_answer(item.answer, q)
-                        ev_ok = validate_evidence(norm_ans, item.evidence, n_seg, q)
-                        row = AnnotationRow(
-                            uid=uid,
-                            qid=q.qid,
-                            view=vname,
-                            answer=norm_ans,
-                            raw_answer=item.answer,
-                            evidence=item.evidence,
-                            evidence_valid=ev_ok,
-                            status=status,  # type: ignore[arg-type]
-                        )
-                        af.write(row.model_dump_json() + "\n")
+            if status == "missing":
+                missing_jobs += 1
+                console.print(f"[dim]MISSING[/dim] {req_path.name} (not submitted)")
+            elif status == "running":
+                running_jobs += 1
+                console.print(f"[yellow]RUNNING[/yellow] {req_path.name} ({state.get('job_name', '')}: {state.get('state', '')})")
+            elif status == "failed":
+                failed_jobs += 1
+                console.print(f"[red]FAILED[/red]  {req_path.name} ({state.get('job_name', '')}: {state.get('state', '')})")
+            elif status == "succeeded" and res_path is not None:
+                written, errs = _ingest_results(
+                    res_path=res_path,
+                    state_path=state_path,
+                    state=state,
+                    vname=vname,
+                    model_name=vspec.model,
+                    grp=grp,
+                    schema=schema,
+                )
+                collected_jobs += 1
+                total_rows += written
+                total_errors += errs
+                console.print(
+                    f"[green]COLLECTED[/green] {req_path.name}: +{written} annotations"
+                    + (f" ({errs} item errors)" if errs else "")
+                )
+
+        console.print(
+            f"[bold]Collect summary[/bold]: {collected_jobs}/{len(batch_specs)} collected "
+            f"(+{total_rows} rows, {total_errors} item errors), "
+            f"{running_jobs} running, {failed_jobs} failed, {missing_jobs} missing."
+        )
+        return
+
+    # Prepare (and submit) all batches BEFORE polling so all jobs run in parallel on Gemini Batch
+    client = None if dry_run else make_genai_client()
+    pending_jobs = []
+    for vname, vspec, _g_idx, grp, schema, req_path, state_path in batch_specs:
+        res_path = req_path.with_suffix(".results.jsonl")
+        if state_path.exists() or res_path.exists():
+            console.print(f"[cyan]Checkpoint exists[/cyan] for {req_path.name}; skipping rewrite/resubmit.")
+            pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
+            continue
+
+        sys_inst = build_labeling_system_instruction(grp, wording=vspec.wording)
+        items: list[tuple[str, str]] = []
+        for v in selected_verses:
+            if all((v.uid, q.qid, vname) in existing for q in grp):
+                continue
+            pos = by_idx[v.uid]
+            prompt = render_verse_prompt(
+                v,
+                mode=vspec.input_mode,
+                prev_verses=verses[max(0, pos - 2) : pos],
+                next_verses=verses[pos + 1 : pos + 3],
+            )
+            items.append((v.uid, prompt))
+
+        if not items:
+            continue
+
+        write_batch_jsonl(
+            requests_path=req_path,
+            items=items,
+            system_instruction=sys_inst,
+            response_schema=schema,
+            thinking_level="LOW",
+        )
+        console.print(f"Prepared {req_path.name}: {len(items)} requests ({vspec.model})")
+        if dry_run:
+            continue
+
+        state = submit_batch_async(
+            model=vspec.model,
+            requests_path=req_path,
+            state_path=state_path,
+            client=client,
+        )
+        console.print(f"  Submitted -> {state['job_name']}")
+        pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
+
+    if dry_run:
+        return
+    if submit_only:
+        console.print(
+            f"[bold green]Submitted {len(pending_jobs)} batch jobs.[/bold green] "
+            "Run `label --collect` later to ingest results ($0 idle compute while waiting)."
+        )
+        return
+
+    # Blocking wait mode: poll all submitted jobs together in parallel
+    remaining = list(pending_jobs)
+    while remaining:
+        still_running = []
+        for vname, vspec, grp, schema, req_path, state_path in remaining:
+            status, res_path, state = poll_batch_once(
+                requests_path=req_path,
+                state_path=state_path,
+                client=client,
+            )
+            if status == "succeeded" and res_path is not None:
+                if not state.get("ingested"):
+                    written, errs = _ingest_results(
+                        res_path=res_path,
+                        state_path=state_path,
+                        state=state,
+                        vname=vname,
+                        model_name=vspec.model,
+                        grp=grp,
+                        schema=schema,
+                    )
+                    console.print(
+                        f"[green]COLLECTED[/green] {req_path.name}: +{written} annotations"
+                        + (f" ({errs} item errors)" if errs else "")
+                    )
+            elif status == "failed":
+                raise RuntimeError(f"Gemini Batch job {state.get('job_name')} ended with state {state.get('state')}")
+            else:
+                still_running.append((vname, vspec, grp, schema, req_path, state_path))
+        remaining = still_running
+        if remaining:
+            console.print(f"Waiting for {len(remaining)} Gemini Batch jobs...")
+            time.sleep(poll_interval)
 
 
 @app.command()
@@ -754,6 +933,36 @@ def posteriors(
 # ---------------------------------------------------------------------------
 # Synthetic Task, Learning, and 5-System Eval (Steps 15-19, 23)
 # ---------------------------------------------------------------------------
+def _run_or_collect_single_batch(
+    *,
+    model: str,
+    req_path: Path,
+    submit_only: bool,
+    collect: bool,
+    poll_interval: int = 30,
+) -> tuple[Path | None, dict]:
+    """Shared async/wait batch driver for single-batch stages (`synth`, `pool`)."""
+    import time
+
+    state_path = req_path.with_suffix(".state.json")
+    client = make_genai_client()
+    if not collect:
+        state = submit_batch_async(model=model, requests_path=req_path, state_path=state_path, client=client)
+        console.print(f"Submitted {req_path.name} -> {state['job_name']}")
+        if submit_only:
+            return None, state
+    while True:
+        status, res_path, state = poll_batch_once(requests_path=req_path, state_path=state_path, client=client)
+        if status == "succeeded" and res_path is not None:
+            return res_path, state
+        if status == "failed":
+            raise RuntimeError(f"Gemini Batch job {state.get('job_name')} ended with state {state.get('state')}")
+        if collect:
+            console.print(f"[yellow]{status.upper()}[/yellow] {req_path.name} ({state.get('job_name', '')})")
+            return None, state
+        time.sleep(poll_interval)
+
+
 @app.command()
 def synth(
     run: Annotated[Path, typer.Option("--run")],
@@ -761,40 +970,64 @@ def synth(
     per: Annotated[int, typer.Option("--per")] = 3,
     model: Annotated[str, typer.Option("--model")] = "gemini-3.1-pro-preview",
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    submit_only: Annotated[bool, typer.Option("--submit-only")] = False,
+    collect: Annotated[bool, typer.Option("--collect")] = False,
 ) -> None:
     """Step 15: Generate filtered synthetic questions across 7 styles via Gemini 3.1 Pro Batch."""
+    if submit_only and collect:
+        raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
+
     verses = _load_verses(run)
     sampled = sample_verses_evenly_by_episode(verses, n=n, max_per_episode=6)
-    sys_inst = (
-        f"Write exactly {per} realistic scripture search questions answered by the given verse, using "
-        "distinct styles from: devotee_plain, conceptual_no_names, narrative_why, scholar_precise, "
-        "practice_benefit, scoped, comparative. Never copy 3+ consecutive words from the English translation, "
-        "never quote Sanskrit/Devanagari or verse numbers, and only name the scripture in 'scoped' questions."
-    )
-    items = [
-        (v.uid, f"Scripture: {v.scripture}\nIAST: {v.raw_iast}\nTranslation: {v.primary_translation}")
-        for v in sampled
-    ]
     req_path = run / "batch_jobs" / "synth_questions.jsonl"
-    write_batch_jsonl(
-        requests_path=req_path,
-        items=items,
-        system_instruction=sys_inst,
-        response_schema=SynthBatchOutput,
-        thinking_level="LOW",
-    )
-    if dry_run:
-        console.print(f"Dry-run prepared {len(items)} synthetic question requests -> {req_path}")
+    state_path = req_path.with_suffix(".state.json")
+
+    if not collect and not state_path.exists() and not req_path.with_suffix(".results.jsonl").exists():
+        sys_inst = (
+            f"Write exactly {per} realistic scripture search questions answered by the given verse, using "
+            "distinct styles from: devotee_plain, conceptual_no_names, narrative_why, scholar_precise, "
+            "practice_benefit, scoped, comparative. Never copy 3+ consecutive words from the English translation, "
+            "never quote Sanskrit/Devanagari or verse numbers, and only name the scripture in 'scoped' questions."
+        )
+        items = [
+            (v.uid, f"Scripture: {v.scripture}\nIAST: {v.raw_iast}\nTranslation: {v.primary_translation}")
+            for v in sampled
+        ]
+        write_batch_jsonl(
+            requests_path=req_path,
+            items=items,
+            system_instruction=sys_inst,
+            response_schema=SynthBatchOutput,
+            thinking_level="LOW",
+        )
+        if dry_run:
+            console.print(f"Dry-run prepared {len(items)} synthetic question requests -> {req_path}")
+            return
+    elif dry_run:
+        console.print(f"Dry-run checkpoint already exists -> {req_path}")
         return
 
-    res_path = submit_and_wait_batch(
+    res_path, state = _run_or_collect_single_batch(
         model=model,
-        requests_path=req_path,
-        state_path=req_path.with_suffix(".state.json"),
+        req_path=req_path,
+        submit_only=submit_only,
+        collect=collect,
     )
-    v_map = {v.uid: v for v in sampled}
+    if res_path is None:
+        return
+
+    ledger = CostLedger(run / "cost_ledger.jsonl")
+    record_batch_results_cost(
+        results_path=res_path,
+        ledger=ledger,
+        stage="synth",
+        model=model,
+        job_id=state.get("job_name") or res_path.stem,
+    )
+    v_map = {v.uid: v for v in verses}
     seen_texts: set[str] = set()
     kept: list[SyntheticQuestion] = []
+    parse_errors = 0
     with res_path.open("r", encoding="utf-8") as f:
         for line in f:
             if not line.strip():
@@ -802,10 +1035,14 @@ def synth(
             rec = json.loads(line)
             uid = rec.get("key", "")
             v = v_map.get(uid)
-            if not v:
+            if not v or rec.get("error") or not rec.get("response"):
                 continue
-            parsed = SynthBatchOutput.model_validate_json(_extract_batch_text(rec))
-            for idx, item in enumerate(parsed.questions):
+            try:
+                parsed = SynthBatchOutput.model_validate_json(_extract_batch_text(rec))
+            except (ValidationError, ValueError, KeyError, IndexError):
+                parse_errors += 1
+                continue
+            for item in parsed.questions:
                 ok, _reason = filter_synthetic_question(item.question, item.style, v.primary_translation)
                 norm_q = item.question.strip().lower()
                 if not ok or norm_q in seen_texts:
@@ -826,6 +1063,7 @@ def synth(
     with (run / "synth_questions.jsonl").open("w", encoding="utf-8") as out:
         for sq in kept:
             out.write(sq.model_dump_json() + "\n")
+    mark_batch_ingested(state_path)
     console.print(f"[green]Saved {len(kept)} filtered synthetic questions.[/green]")
 
 
@@ -836,8 +1074,16 @@ def target(
     statuses: Annotated[str, typer.Option("--statuses")] = "active,repaired",
     model: Annotated[str, typer.Option("--model")] = "gemini-3-flash-preview",
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    submit_only: Annotated[bool, typer.Option("--submit-only")] = False,
+    collect: Annotated[bool, typer.Option("--collect")] = False,
+    poll_interval: Annotated[int, typer.Option("--poll-interval")] = 30,
 ) -> None:
     """Step 16: Batch-predict conservative TargetProfiles for synthetic questions via Gemini 3 Flash."""
+    import time
+
+    if submit_only and collect:
+        raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
+
     bank = _load_bank(run)
     questions = _load_synth_questions(run)
     if qids and qids.exists():
@@ -846,34 +1092,91 @@ def target(
 
     status_tuple = tuple(s.strip() for s in statuses.split(",") if s.strip())
     groups = bank.pack_into_call_groups(max_per_call=20, statuses=status_tuple)
-    picks_by_q: dict[str, list[TargetPick]] = defaultdict(list)
+    ledger = CostLedger(run / "cost_ledger.jsonl")
 
+    specs = []
     for g_idx, grp in enumerate(groups):
         schema = build_target_profile_schema(grp, model_name=f"BatchTgtG{g_idx}")
-        sys_inst = build_target_profile_system_instruction(grp)
-        items = [(q.query_id, f"User question: {q.text}") for q in questions]
         req_path = run / "batch_jobs" / f"target_{statuses.replace(',', '_')}_g{g_idx}.jsonl"
-        write_batch_jsonl(
-            requests_path=req_path,
-            items=items,
-            system_instruction=sys_inst,
-            response_schema=schema,
-            thinking_level="LOW",
-        )
+        state_path = req_path.with_suffix(".state.json")
+        specs.append((g_idx, grp, schema, req_path, state_path))
+
+    client = None if dry_run else make_genai_client()
+    if not collect:
+        for _g_idx, grp, schema, req_path, state_path in specs:
+            if not state_path.exists() and not req_path.with_suffix(".results.jsonl").exists():
+                sys_inst = build_target_profile_system_instruction(grp)
+                items = [(q.query_id, f"User question: {q.text}") for q in questions]
+                write_batch_jsonl(
+                    requests_path=req_path,
+                    items=items,
+                    system_instruction=sys_inst,
+                    response_schema=schema,
+                    thinking_level="LOW",
+                )
+            if dry_run:
+                continue
+            state = submit_batch_async(model=model, requests_path=req_path, state_path=state_path, client=client)
+            console.print(f"Submitted {req_path.name} -> {state['job_name']}")
+
         if dry_run:
-            continue
-        res_path = submit_and_wait_batch(
+            console.print(f"Dry-run prepared target profile batches for {len(questions)} questions.")
+            return
+        if submit_only:
+            console.print(f"[bold green]Submitted {len(specs)} target batches.[/bold green] Run `target --collect` later.")
+            return
+
+    # Collect (or wait for all groups)
+    ready_paths: list[tuple[list[QuestionSpec], type[BaseModel], Path, Path, dict]] = []
+    remaining = list(specs)
+    while remaining:
+        still_running = []
+        for g_idx, grp, schema, req_path, state_path in remaining:
+            status, res_path, state = poll_batch_once(requests_path=req_path, state_path=state_path, client=client)
+            if status == "succeeded" and res_path is not None:
+                ready_paths.append((grp, schema, res_path, state_path, state))
+            elif status == "failed":
+                raise RuntimeError(f"Gemini Batch job {state.get('job_name')} ended with state {state.get('state')}")
+            else:
+                still_running.append((g_idx, grp, schema, req_path, state_path))
+                if collect:
+                    console.print(f"[yellow]{status.upper()}[/yellow] {req_path.name} ({state.get('job_name', '')})")
+        if collect:
+            if still_running:
+                console.print(
+                    f"[yellow]{len(still_running)}/{len(specs)} target batches still running[/yellow]; "
+                    "re-run `target --collect` when complete."
+                )
+                return
+            break
+        remaining = still_running
+        if remaining:
+            time.sleep(poll_interval)
+
+    picks_by_q: dict[str, list[TargetPick]] = defaultdict(list)
+    for grp, schema, res_path, state_path, state in ready_paths:
+        record_batch_results_cost(
+            results_path=res_path,
+            ledger=ledger,
+            stage="target",
             model=model,
-            requests_path=req_path,
-            state_path=req_path.with_suffix(".state.json"),
+            job_id=state.get("job_name") or res_path.stem,
         )
+        parse_errors = 0
         with res_path.open("r", encoding="utf-8") as rf:
             for line in rf:
                 if not line.strip():
                     continue
                 rec = json.loads(line)
+                if rec.get("error") or not rec.get("response"):
+                    parse_errors += 1
+                    continue
                 qid_key = rec.get("key", "")
-                parsed = schema.model_validate_json(_extract_batch_text(rec))
+                try:
+                    parsed = schema.model_validate_json(_extract_batch_text(rec))
+                except (ValidationError, ValueError, KeyError, IndexError):
+                    parse_errors += 1
+                    continue
                 for qspec in grp:
                     it = getattr(parsed, qspec.qid)
                     if it.option != "unspecified" and it.priority != "none":
@@ -885,10 +1188,7 @@ def target(
                                 priority=it.priority,
                             )
                         )
-
-    if dry_run:
-        console.print(f"Dry-run prepared target profile batches for {len(questions)} questions.")
-        return
+        mark_batch_ingested(state_path)
 
     existing = _load_targets(run)
     for q in questions:
@@ -907,64 +1207,95 @@ def pool(
     run: Annotated[Path, typer.Option("--run")],
     model: Annotated[str, typer.Option("--model")] = "gemini-3-flash-preview",
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    submit_only: Annotated[bool, typer.Option("--submit-only")] = False,
+    collect: Annotated[bool, typer.Option("--collect")] = False,
 ) -> None:
     """Step 17: Pooled judging (top 10 BM25 + top 10 profile + +/-2 neighbors) via Gemini 3 Flash."""
+    if submit_only and collect:
+        raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
+
     verses = _load_verses(run)
     v_idx = {v.uid: i for i, v in enumerate(verses)}
     v_map = {v.uid: v for v in verses}
     questions = _load_synth_questions(run)
-    targets = _load_targets(run)
-    post_by_uid = _load_posteriors_by_uid(run)
-    prior_w = ProfileWeights.from_dict(json.loads((run / "weights_prior.json").read_text(encoding="utf-8")))
-    bm25 = InMemoryBM25(verses)
-
-    items: list[tuple[str, str]] = []
-    for q in questions:
-        cands: set[str] = set()
-        for h in bm25.search(q.text, top_k=10):
-            cands.add(h.uid)
-        tgt = targets.get(q.query_id, TargetProfile(query=q.text))
-        for h in rank_profile_in_memory(tgt, post_by_uid, prior_w, top_k=10):
-            cands.add(h.uid)
-        if q.source_uid in v_idx:
-            pos = v_idx[q.source_uid]
-            for nb in verses[max(0, pos - 2) : pos + 3]:
-                cands.add(nb.uid)
-        cands.discard(q.source_uid)
-        for cuid in sorted(cands):
-            v = v_map[cuid]
-            items.append(
-                (
-                    f"{q.query_id}::{cuid}",
-                    f"Question: {q.text}\nVerse ({v.scripture}): {v.raw_iast}\nEN: {v.primary_translation}",
-                )
-            )
-
     req_path = run / "batch_jobs" / "pool_judging.jsonl"
-    write_batch_jsonl(
-        requests_path=req_path,
-        items=items,
-        system_instruction="Judge whether this verse fully answers ('full'), partially relates to ('partial'), or does not answer ('no') the question.",
-        response_schema=PoolJudgeVerdict,
-        thinking_level="LOW",
-    )
-    if dry_run:
-        console.print(f"Dry-run prepared {len(items)} pooled judging pairs -> {req_path}")
+    state_path = req_path.with_suffix(".state.json")
+
+    if not collect and not state_path.exists() and not req_path.with_suffix(".results.jsonl").exists():
+        targets = _load_targets(run)
+        post_by_uid = _load_posteriors_by_uid(run)
+        prior_w = ProfileWeights.from_dict(json.loads((run / "weights_prior.json").read_text(encoding="utf-8")))
+        bm25 = InMemoryBM25(verses)
+
+        items: list[tuple[str, str]] = []
+        for q in questions:
+            cands: set[str] = set()
+            for h in bm25.search(q.text, top_k=10):
+                cands.add(h.uid)
+            tgt = targets.get(q.query_id, TargetProfile(query=q.text))
+            for h in rank_profile_in_memory(tgt, post_by_uid, prior_w, top_k=10):
+                cands.add(h.uid)
+            if q.source_uid in v_idx:
+                pos = v_idx[q.source_uid]
+                for nb in verses[max(0, pos - 2) : pos + 3]:
+                    cands.add(nb.uid)
+            cands.discard(q.source_uid)
+            for cuid in sorted(cands):
+                v = v_map[cuid]
+                items.append(
+                    (
+                        f"{q.query_id}::{cuid}",
+                        f"Question: {q.text}\nVerse ({v.scripture}): {v.raw_iast}\nEN: {v.primary_translation}",
+                    )
+                )
+
+        write_batch_jsonl(
+            requests_path=req_path,
+            items=items,
+            system_instruction="Judge whether this verse fully answers ('full'), partially relates to ('partial'), or does not answer ('no') the question.",
+            response_schema=PoolJudgeVerdict,
+            thinking_level="LOW",
+        )
+        if dry_run:
+            console.print(f"Dry-run prepared {len(items)} pooled judging pairs -> {req_path}")
+            return
+    elif dry_run:
+        console.print(f"Dry-run checkpoint already exists -> {req_path}")
         return
 
-    res_path = submit_and_wait_batch(
+    res_path, state = _run_or_collect_single_batch(
         model=model,
-        requests_path=req_path,
-        state_path=req_path.with_suffix(".state.json"),
+        req_path=req_path,
+        submit_only=submit_only,
+        collect=collect,
+    )
+    if res_path is None:
+        return
+
+    ledger = CostLedger(run / "cost_ledger.jsonl")
+    record_batch_results_cost(
+        results_path=res_path,
+        ledger=ledger,
+        stage="pool",
+        model=model,
+        job_id=state.get("job_name") or res_path.stem,
     )
     extra_rel: dict[str, set[str]] = defaultdict(set)
+    parse_errors = 0
     with res_path.open("r", encoding="utf-8") as rf:
         for line in rf:
             if not line.strip():
                 continue
             rec = json.loads(line)
+            if rec.get("error") or not rec.get("response"):
+                parse_errors += 1
+                continue
             qk, cuid = rec.get("key", "::").split("::", 1)
-            verdict = PoolJudgeVerdict.model_validate_json(_extract_batch_text(rec))
+            try:
+                verdict = PoolJudgeVerdict.model_validate_json(_extract_batch_text(rec))
+            except (ValidationError, ValueError, KeyError, IndexError):
+                parse_errors += 1
+                continue
             if verdict.verdict == "full":
                 extra_rel[qk].add(cuid)
 
@@ -972,6 +1303,7 @@ def pool(
         for q in questions:
             q.relevant_uids = sorted(set(q.relevant_uids) | {q.source_uid} | extra_rel.get(q.query_id, set()))
             out.write(q.model_dump_json() + "\n")
+    mark_batch_ingested(state_path)
     console.print("[green]Updated relevant verse pools from pooled judging.[/green]")
 
 

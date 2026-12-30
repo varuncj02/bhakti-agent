@@ -1,0 +1,50 @@
+# Fast Cloud Build config: rebuilds and deploys ONLY the CPU `bhakti-pipeline` Cloud Run Job
+# with Docker layer caching (skips rebuilding/redeploying the `bhakti-agent` Cloud Run Service).
+substitutions:
+  _REGION: us-central1
+  _REPO: bhakti-agent
+  _PIPELINE_JOB: bhakti-pipeline
+
+steps:
+  - id: pull-pipeline
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args: ['-c', 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest || true']
+
+  - id: build-pipeline
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --cache-from=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${BUILD_ID}
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
+      - -f
+      - Dockerfile.pipeline
+      - .
+
+  - id: push-pipeline
+    name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline"]
+
+  - id: deploy-pipeline
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - ${_PIPELINE_JOB}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${BUILD_ID}
+      - --region=${_REGION}
+      - --memory=4Gi
+      - --cpu=2
+      - --task-timeout=3600s
+      - --add-volume=name=data,type=cloud-storage,bucket=${PROJECT_ID}-bhakti-data
+      - --add-volume-mount=volume=data,mount-path=/mnt/data
+      - --set-env-vars=BHAKTI_DATA_DIR=/mnt/data,QDRANT_COLLECTION=bhakti_verses_v1,GOOGLE_GENAI_API_VERSION=v1beta
+      - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY

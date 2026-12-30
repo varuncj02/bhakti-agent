@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -129,11 +130,27 @@ def estimate_cost_usd(
 
 
 class CostLedger:
-    """Append-only JSONL ledger tracking Gemini token spend across pipeline stages."""
+    """Thread-safe append-only JSONL ledger tracking Gemini token spend across pipeline stages."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def recorded_job_ids(self) -> set[str]:
+        """Return all non-empty `job_id` values already recorded in the ledger."""
+        if not self.path.exists():
+            return set()
+        seen: set[str] = set()
+        with self._lock, self.path.open("r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                jid = row.get("job_id", "")
+                if jid:
+                    seen.add(jid)
+        return seen
 
     def record(
         self,
@@ -164,7 +181,7 @@ class CostLedger:
             "cost_usd": usd,
             "job_id": job_id,
         }
-        with self.path.open("a", encoding="utf-8") as f:
+        with self._lock, self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
         return usd
 
@@ -175,7 +192,7 @@ class CostLedger:
         total_in = 0
         total_cached = 0
         total_usd = 0.0
-        with self.path.open("r", encoding="utf-8") as f:
+        with self._lock, self.path.open("r", encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -190,6 +207,87 @@ class CostLedger:
             "by_stage": by_stage,
             "cache_hit_rate": round(total_cached / total_in, 4) if total_in else 0.0,
         }
+
+
+def record_batch_results_cost(
+    *,
+    results_path: Path,
+    ledger: CostLedger,
+    stage: str,
+    model: str,
+    job_id: str,
+) -> float:
+    """Sum `usageMetadata` across a Gemini Batch results JSONL and record once in `CostLedger`."""
+    if job_id and job_id in ledger.recorded_job_ids():
+        return 0.0
+    total_in = 0
+    total_cached = 0
+    total_out = 0
+    with results_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            resp = rec.get("response") or {}
+            um = resp.get("usageMetadata") or resp.get("usage_metadata") or {}
+            total_in += int(um.get("promptTokenCount") or um.get("prompt_token_count") or 0)
+            total_cached += int(um.get("cachedContentTokenCount") or um.get("cached_content_token_count") or 0)
+            cand_out = int(um.get("candidatesTokenCount") or um.get("candidates_token_count") or 0)
+            thought_out = int(um.get("thoughtsTokenCount") or um.get("thoughts_token_count") or 0)
+            total_out += cand_out + thought_out
+    if total_in == 0 and total_out == 0:
+        return 0.0
+    return ledger.record(
+        stage=stage,
+        model=model,
+        input_tokens=total_in,
+        output_tokens=total_out,
+        cached_tokens=total_cached,
+        is_batch=True,
+        job_id=job_id,
+    )
+
+
+def pydantic_to_gemini_schema(response_schema: type[BaseModel]) -> dict[str, Any]:
+    """Convert a Pydantic v2 model into an inlined Gemini OpenAPI `responseSchema` dict.
+
+    Inlines all `$defs`/`$ref` pointers, uppercases OpenAPI types (`OBJECT`, `STRING`,
+    `ARRAY`, `INTEGER`, `NUMBER`, `BOOLEAN`), strips `additionalProperties`, and emits
+    `propertyOrdering` for deterministic structured output in Gemini Batch JSONL files.
+    """
+    raw = response_schema.model_json_schema()
+    defs = raw.pop("$defs", {})
+
+    def _convert(node: dict[str, Any]) -> dict[str, Any]:
+        if "$ref" in node:
+            ref_name = node["$ref"].split("defs/")[-1]
+            resolved = _convert(dict(defs[ref_name]))
+            if "description" in node and "description" not in resolved:
+                resolved["description"] = node["description"]
+            return resolved
+
+        out: dict[str, Any] = {}
+        t = node.get("type")
+        if isinstance(t, str):
+            out["type"] = t.upper()
+        if "description" in node:
+            out["description"] = node["description"]
+        if "enum" in node:
+            out["enum"] = list(node["enum"])
+        elif "const" in node:
+            out["enum"] = [node["const"]]
+        if out.get("type") == "OBJECT" and "properties" in node:
+            props = {k: _convert(dict(v)) for k, v in node["properties"].items()}
+            out["properties"] = props
+            if "required" in node:
+                out["required"] = list(node["required"])
+            if len(props) > 1:
+                out["propertyOrdering"] = list(props.keys())
+        elif out.get("type") == "ARRAY" and "items" in node:
+            out["items"] = _convert(dict(node["items"]))
+        return out
+
+    return _convert(raw)
 
 
 def make_genai_client():
@@ -226,6 +324,7 @@ def generate_structured_sync(
     thinking_level: str = "LOW",
     ledger: CostLedger | None = None,
     stage: str = "sync",
+    usage_out: dict[str, int] | None = None,
 ) -> BaseModel:
     """Single synchronous structured call via `google-genai` with low thinking level."""
     from google.genai import types
@@ -242,16 +341,26 @@ def generate_structured_sync(
             thinking_config=types.ThinkingConfig(thinking_level=level),
         ),
     )
-    if ledger and getattr(resp, "usage_metadata", None):
-        um = resp.usage_metadata
-        ledger.record(
-            stage=stage,
-            model=model,
-            input_tokens=getattr(um, "prompt_token_count", 0) or 0,
-            cached_tokens=getattr(um, "cached_content_token_count", 0) or 0,
-            output_tokens=getattr(um, "candidates_token_count", 0) or 0,
-            is_batch=False,
-        )
+    um = getattr(resp, "usage_metadata", None)
+    if um is not None:
+        in_tok = getattr(um, "prompt_token_count", 0) or 0
+        cached_tok = getattr(um, "cached_content_token_count", 0) or 0
+        cand_tok = getattr(um, "candidates_token_count", 0) or 0
+        thought_tok = getattr(um, "thoughts_token_count", 0) or 0
+        out_tok = cand_tok + thought_tok
+        if usage_out is not None:
+            usage_out["input_tokens"] = in_tok
+            usage_out["cached_tokens"] = cached_tok
+            usage_out["output_tokens"] = out_tok
+        if ledger:
+            ledger.record(
+                stage=stage,
+                model=model,
+                input_tokens=in_tok,
+                cached_tokens=cached_tok,
+                output_tokens=out_tok,
+                is_batch=False,
+            )
     return response_schema.model_validate_json(resp.text)
 
 
@@ -269,14 +378,14 @@ def write_batch_jsonl(
     Each item is `(custom_key, user_prompt)`.
     """
     requests_path.parent.mkdir(parents=True, exist_ok=True)
-    json_schema = response_schema.model_json_schema()
+    openapi_schema = pydantic_to_gemini_schema(response_schema)
     with requests_path.open("w", encoding="utf-8") as f:
         for key, prompt in items:
             req_body: dict[str, Any] = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
                     "responseMimeType": "application/json",
-                    "responseSchema": json_schema,
+                    "responseSchema": openapi_schema,
                     "thinkingConfig": {"thinkingLevel": thinking_level.upper()},
                 },
             }
@@ -288,6 +397,114 @@ def write_batch_jsonl(
     return requests_path
 
 
+_TERMINAL_OK = {"JOB_STATE_SUCCEEDED", "SUCCEEDED"}
+_TERMINAL_BAD = {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED", "FAILED", "CANCELLED"}
+
+
+def submit_batch_async(
+    *,
+    model: str,
+    requests_path: Path,
+    state_path: Path,
+    client: Any | None = None,
+) -> dict[str, Any]:
+    """Upload a JSONL file and create a Gemini Batch job without blocking/polling.
+
+    Idempotent: if `state_path` already exists, returns the saved checkpoint instead
+    of resubmitting, guaranteeing paid batch work is never duplicated.
+    """
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    results_path = requests_path.with_suffix(".results.jsonl")
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if results_path.exists():
+            state.setdefault("state", "SUCCEEDED")
+        return state
+
+    api_client = client or make_genai_client()
+    uploaded = api_client.files.upload(
+        file=str(requests_path),
+        config={"mime_type": "jsonl"},
+    )
+    job = api_client.batches.create(
+        model=model,
+        src=uploaded.name,
+        config={"display_name": requests_path.stem},
+    )
+    state = {
+        "job_name": job.name,
+        "model": model,
+        "src": str(requests_path),
+        "submitted_at": datetime.now(UTC).isoformat(),
+        "state": str(getattr(job, "state", "SUBMITTED")),
+        "ingested": False,
+    }
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return state
+
+
+def poll_batch_once(
+    *,
+    requests_path: Path,
+    state_path: Path,
+    client: Any | None = None,
+) -> tuple[str, Path | None, dict[str, Any]]:
+    """Perform a single non-blocking status check on a submitted Gemini Batch job.
+
+    Returns `(status, results_path_or_none, state_dict)` where `status` is one of:
+    - `"succeeded"`: results are downloaded to `<requests_path>.results.jsonl`
+    - `"running"`: job is still queued or running on Google's servers
+    - `"failed"`: job ended in failed/cancelled/expired state
+    - `"missing"`: `state_path` does not exist yet
+    """
+    results_path = requests_path.with_suffix(".results.jsonl")
+    if not state_path.exists():
+        if results_path.exists():
+            return "succeeded", results_path, {"job_name": "", "state": "SUCCEEDED"}
+        return "missing", None, {}
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    if results_path.exists():
+        return "succeeded", results_path, state
+
+    api_client = client or make_genai_client()
+    job_name = state["job_name"]
+    job = api_client.batches.get(name=job_name)
+    state_str = str(getattr(job, "state", ""))
+    state["state"] = state_str
+
+    if any(s in state_str for s in _TERMINAL_BAD):
+        state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        return "failed", None, state
+
+    if not any(s in state_str for s in _TERMINAL_OK):
+        return "running", None, state
+
+    dest = getattr(job, "dest", None)
+    dest_file = getattr(dest, "file_name", None) if dest else None
+    if dest_file:
+        raw_bytes = api_client.files.download(file=dest_file)
+        results_path.write_bytes(raw_bytes)
+    else:
+        inlined = getattr(dest, "inlined_responses", None) or []
+        with results_path.open("w", encoding="utf-8") as f:
+            for item in inlined:
+                f.write(json.dumps(item.model_dump() if hasattr(item, "model_dump") else item) + "\n")
+
+    state["completed_at"] = datetime.now(UTC).isoformat()
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return "succeeded", results_path, state
+
+
+def mark_batch_ingested(state_path: Path) -> None:
+    """Mark a batch job checkpoint as fully ingested so repeated `--collect` runs skip it."""
+    if not state_path.exists():
+        return
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["ingested"] = True
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
 def submit_and_wait_batch(
     *,
     model: str,
@@ -295,55 +512,17 @@ def submit_and_wait_batch(
     state_path: Path,
     poll_interval_s: int = 30,
 ) -> Path:
-    """Submit a JSONL file to the Gemini Batch API with crash-safe disk checkpointing.
-
-    If `state_path` already contains a batch job name, resumes polling instead of
-    resubmitting—guaranteeing paid work is never duplicated on Cloud Run Job restart.
-    """
+    """Submit a JSONL file to the Gemini Batch API and block until completion (crash-safe)."""
     client = make_genai_client()
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    results_path = requests_path.with_suffix(".results.jsonl")
-    if results_path.exists():
-        return results_path
-
-    if state_path.exists():
-        job_name = json.loads(state_path.read_text(encoding="utf-8"))["job_name"]
-    else:
-        uploaded = client.files.upload(
-            file=str(requests_path),
-            config={"mime_type": "jsonl"},
-        )
-        job = client.batches.create(
-            model=model,
-            src=uploaded.name,
-            config={"display_name": requests_path.stem},
-        )
-        job_name = job.name
-        state_path.write_text(
-            json.dumps({"job_name": job_name, "model": model, "src": str(requests_path)}, indent=2),
-            encoding="utf-8",
-        )
-
-    terminal_ok = {"JOB_STATE_SUCCEEDED", "SUCCEEDED"}
-    terminal_bad = {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED", "FAILED", "CANCELLED"}
+    submit_batch_async(model=model, requests_path=requests_path, state_path=state_path, client=client)
     while True:
-        job = client.batches.get(name=job_name)
-        state_str = str(getattr(job, "state", ""))
-        if any(s in state_str for s in terminal_ok):
-            break
-        if any(s in state_str for s in terminal_bad):
-            raise RuntimeError(f"Gemini Batch job {job_name} ended with state {state_str}")
+        status, results_path, state = poll_batch_once(
+            requests_path=requests_path,
+            state_path=state_path,
+            client=client,
+        )
+        if status == "succeeded" and results_path is not None:
+            return results_path
+        if status == "failed":
+            raise RuntimeError(f"Gemini Batch job {state.get('job_name')} ended with state {state.get('state')}")
         time.sleep(poll_interval_s)
-
-    dest = getattr(job, "dest", None)
-    dest_file = getattr(dest, "file_name", None) if dest else None
-    if dest_file:
-        raw_bytes = client.files.download(file=dest_file)
-        results_path.write_bytes(raw_bytes)
-    else:
-        # Inline responses fallback
-        inlined = getattr(dest, "inlined_responses", None) or []
-        with results_path.open("w", encoding="utf-8") as f:
-            for item in inlined:
-                f.write(json.dumps(item.model_dump() if hasattr(item, "model_dump") else item) + "\n")
-    return results_path

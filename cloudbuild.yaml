@@ -7,17 +7,23 @@ substitutions:
   _PIPELINE_JOB: bhakti-pipeline
 
 steps:
-  # 0. Pull previous images for Docker layer cache (ignore error on very first build)
-  - name: gcr.io/cloud-builders/docker
+  # 0. Pull previous images in parallel for Docker layer cache (ignore error on very first build)
+  - id: pull-agent
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
     entrypoint: bash
-    args:
-      - -c
-      - |
-        docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest || true
-        docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest || true
+    args: ['-c', 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest || true']
+
+  - id: pull-pipeline
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    entrypoint: bash
+    args: ['-c', 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest || true']
 
   # 1. Build lightweight ADK 2.0 serving container with layer cache
-  - name: gcr.io/cloud-builders/docker
+  - id: build-agent
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['pull-agent']
     args:
       - build
       - --cache-from=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest
@@ -29,8 +35,10 @@ steps:
       - Dockerfile
       - .
 
-  # 2. Build CPU Cloud Run Job pipeline container with layer cache
-  - name: gcr.io/cloud-builders/docker
+  # 2. Build CPU Cloud Run Job pipeline container in parallel with agent
+  - id: build-pipeline
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['pull-pipeline']
     args:
       - build
       - --cache-from=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
@@ -42,15 +50,21 @@ steps:
       - Dockerfile.pipeline
       - .
 
-  # 3. Push both images to Artifact Registry
-  - name: gcr.io/cloud-builders/docker
+  # 3. Push both images in parallel to Artifact Registry
+  - id: push-agent
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['build-agent']
     args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent"]
 
-  - name: gcr.io/cloud-builders/docker
+  - id: push-pipeline
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['build-pipeline']
     args: [push, --all-tags, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline"]
 
   # 4. Deploy scale-to-zero ADK 2.0 Service to Cloud Run ($0/mo idle)
-  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+  - id: deploy-agent
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: ['push-agent']
     entrypoint: gcloud
     args:
       - run
@@ -67,7 +81,9 @@ steps:
       - --set-secrets=GOOGLE_API_KEY=google-api-key:latest,DATABASE_URL=bhakti-db-url:latest,QDRANT_URL=qdrant-url:latest,QDRANT_API_KEY=qdrant-api-key:latest
 
   # 5. Update CPU Cloud Run Job with GCS FUSE mount at /mnt/data
-  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+  - id: deploy-pipeline
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: ['push-pipeline']
     entrypoint: gcloud
     args:
       - run
