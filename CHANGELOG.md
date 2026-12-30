@@ -14,7 +14,7 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Phase 1a Sundara Kāṇḍa download, parse & alignment | **Done** | **3,198** deduplicated verses in `runs/p1a/corpus.jsonl` |
 | Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
 | Seed bank `p1` paraphrases + 600-verse `calib` sample | **Done** | Saved in `runs/p1a/bank.json` and `runs/p1a/samples/calib.json` |
-| Step 3: 600-verse 7-view Calibration Batch (`label --submit-only`) | **In Progress** | Wave 1 `gemini-3-flash` submitted; added per-model 429 wave deferral for Tier-1 3M concurrent token cap |
+| Step 3: 600-verse 7-view Calibration Batch (`label --submit-only`) | **In Progress** | Wave 1 (`flash_p0_full`) + multi-model run `bhakti-pipeline-j5v8v` succeeded (36.34s); collecting & submitting remaining `gemini-3-flash` waves |
 | Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Pending** | Runs after `label --collect` reaches 14/14 |
 | Step 5: Full-corpus labeling, synthetic eval & Qdrant Cloud indexing | **Pending** | Unlocks live grounded Q&A in `bhakti-agent` |
 | Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
@@ -24,8 +24,10 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Per-Model 429 Batch Quota Deferral
-- Updated `label --submit-only` in `profile_embed/cli.py` to catch `429 RESOURCE_EXHAUSTED` (Paid Tier 1's 3M concurrent enqueued batch tokens per model), defer remaining batches for that model cleanly, and continue submitting other models (`pro_p0_full`, `lite_p0_full`) in the same run.
+### `415d93f` — Per-Model 429 Batch Quota Deferral (Tier-1 3M Concurrent Token Cap)
+- Updated `label --submit-only` in `profile_embed/cli.py` to catch `429 RESOURCE_EXHAUSTED` (Paid Tier 1's `3,000,000` active concurrent enqueued batch tokens per model), defer remaining batches for that model cleanly without wasted uploads, and continue submitting other models (`pro_p0_full`, `lite_p0_full`) in the same run.
+- Added offline test coverage (`test_cli_label_defers_quota_full_model_and_submits_other_models`, **21/21** passing) and fixed `gcloud storage ls -l` in `.agents/skills/cloud-pipeline-ops/SKILL.md`.
+- Verified live in Cloud Run Job `bhakti-pipeline-j5v8v` (completed in 36.34s).
 
 ### `66e47bd` — AI-Ready Repository Pack
 - Added canonical root [`AGENTS.md`](AGENTS.md) + `CLAUDE.md` pointer and package-scoped rules (`bhakti_agent/AGENTS.md`, `profile_embed/AGENTS.md`, `pipelines/AGENTS.md`).

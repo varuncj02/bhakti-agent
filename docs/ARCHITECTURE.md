@@ -1,6 +1,6 @@
 # Bhakti Agent — System Architecture
 
-> Current as of commit `f8421e0` (December 2026). For the original design rationale, seed bank definitions, and math proofs, see [`docs/phase1_plan_adk.md`](phase1_plan_adk.md).
+> Current as of commit `415d93f` (December 2026). For the original design rationale, seed bank definitions, and math proofs, see [`docs/phase1_plan_adk.md`](phase1_plan_adk.md).
 
 ## 1. High-Level Cloud Topology (\$0/mo Idle, Zero Laptop Footprint)
 
@@ -50,7 +50,7 @@ flowchart TD
   - *Voting (4):* `flash_p0_full` (`gemini-3-flash-preview`), `flash_p1_full` (paraphrase), `pro_p0_full` (`gemini-3.1-pro-preview`), `lite_p0_full` (`gemini-3.1-flash-lite`).
   - *Probes (3, never vote):* `flash_p0_sa` (Sanskrit only), `flash_p0_tr` (translation only), `flash_p0_ablated` (verse hidden, context kept for Evidence Dependence Score).
 - **OpenAPI Batch Schema (`pydantic_to_gemini_schema`):** Converts Pydantic v2 models into flat inlined OpenAPI schemas (`OBJECT`/`STRING`/`ARRAY`/`INTEGER`, `propertyOrdering`, zero `$defs`/`$ref`/`additionalProperties`) accepted by Gemini Batch JSONL.
-- **Resumable Async Checkpoints:** Every batch writes `<job>.state.json` on GCS; `--submit-only` skips existing checkpoints, `--collect` skips `"ingested": true` jobs, and `record_batch_results_cost` deduplicates spend by `job_id` in `cost_ledger.jsonl`.
+- **Resumable Async Checkpoints & Tier-1 Quota Waves:** Every batch writes `<job>.state.json` on GCS; `--submit-only` skips existing checkpoints, defers extra batches per model on `429 RESOURCE_EXHAUSTED` (Gemini Paid Tier 1 caps active concurrent enqueued tokens at `3M/model`) while continuing other models (`pro_p0_full`, `lite_p0_full`), `--collect` skips `"ingested": true` jobs, and `record_batch_results_cost` deduplicates spend by `job_id` in `cost_ledger.jsonl`.
 
 ## 3. Online Google ADK 2.0 Scripture Agent (`bhakti_agent/`)
 
