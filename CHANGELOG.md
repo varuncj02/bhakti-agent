@@ -17,9 +17,9 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Step 3: 600-verse 7-view Pass-1 Calibration Batch (`label`) | **Done** | **14/14 batches collected** (`142,800` annotations, `0` item errors); total spend **\$12.10** (`46.1%` Batch cache hit rate) |
 | Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Done** | Pass-1 calibration + repair locked in (`flash_p0_full=0.974`) |
 | Step 5: Full 3,198-verse Pass-1 labeling & calibrated posteriors | **Done** | **10/10 chunks collected** (`$3.92`), **`108,732` calibrated posterior rows** written (`$19.55` cumulative total!) |
-| Step 6: Qdrant Cloud indexing (`index`) & Live ADK 2.0 Q&A | **Ready** | Hardened Qdrant upserts (`timeout=60`, `batch_size=64`, compact payloads, 4× exponential backoff retry on `Errno 104`) |
-| Optional Pass 2 (`q_strength`..`q_grief_doubt`, `event`) + Synthetic Eval | **Next** | Auto-gated by Pass-1 posteriors |
-| Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
+| Step 6: Qdrant Cloud indexing (`index`) & Live ADK 2.0 Q&A | **Live!** | **3,198 verses indexed** into `bhakti_verses_v1` (`bhakti-pipeline-24wf2`); `qdrant-keepalive` updated to authenticated `:6333/collections` |
+| Step 7: Pass 2 (`q_strength`..`q_grief_doubt`, `event`) + Synthetic Eval | **Next** | Auto-gated by Pass-1 posteriors; unlocks Hanuman-quality search + L-BFGS-B learned weights |
+| Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*, *Adhyātma Rāmāyaṇa*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
 | Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
 
 ---
