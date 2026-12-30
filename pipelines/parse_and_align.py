@@ -22,9 +22,13 @@ def normalize_nfc(text: str) -> str:
 def split_danda_segments(text: str) -> list[str]:
     """Split a verse on Devanagari/ASCII dandas (|, ||, ।, ॥) and drop verse numbers."""
     cleaned = normalize_nfc(text)
-    cleaned = re.sub(r"[0-9०-९]+(?:\.[0-9०-९]+)*", "", cleaned)
-    parts = [p.strip() for p in re.split(r"(?:\|\||\|+|॥|।)", cleaned) if p.strip()]
-    return parts or ([cleaned] if cleaned else [])
+    cleaned = re.sub(r"[0-9०-९]+(?:[-.][0-9०-९]+)*", "", cleaned)
+    parts = [
+        p.strip(" -–—\t\n\r")
+        for p in re.split(r"(?:\|\||\|+|॥|।)", cleaned)
+    ]
+    parts = [p for p in parts if p and re.search(r"[^\W_]", p, flags=re.UNICODE)]
+    return parts or ([cleaned] if cleaned and re.search(r"[^\W_]", cleaned, flags=re.UNICODE) else [])
 
 
 def itrans_to_scripts(itrans_text: str) -> tuple[str, str, str]:
@@ -425,6 +429,8 @@ def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
 # ---------------------------------------------------------------------------
 def _char_ngrams(text: str, n: int = 4) -> set[str]:
     clean = re.sub(r"[^a-zA-Z~']", "", text)
+    # Normalize routine Sanskrit anusvara/visarga/sandhi spelling differences between editions
+    clean = clean.replace("M", "m").replace("H", "s").replace("cC", "tS")
     if len(clean) < n:
         return {clean} if clean else set()
     return {clean[i : i + n] for i in range(len(clean) - n + 1)}
@@ -500,24 +506,79 @@ def align_sarga_monotonic(
     return pairs, round(rate, 4)
 
 
+def _match_sargas_monotonic(
+    bori_by_sarga: dict[int, list[VerseRecord]],
+    south_by_sarga: dict[int, list[VerseRecord]],
+    *,
+    max_shift: int = 4,
+    min_sarga_sim: float = 0.20,
+) -> list[tuple[int | None, int | None]]:
+    """Align BORI sarga numbers (66 sargas) to Southern sarga numbers (68 sargas) monotonically.
+
+    Handles sarga-number shifts where BORI merged or omitted chapters relative to Southern recension.
+    """
+    b_keys = sorted(bori_by_sarga)
+    s_keys = sorted(south_by_sarga)
+    b_txt = {b: " ".join(_verse_slp1(v) for v in bori_by_sarga[b]) for b in b_keys}
+    s_txt = {s: " ".join(_verse_slp1(v) for v in south_by_sarga[s]) for s in s_keys}
+
+    m, n = len(b_keys), len(s_keys)
+    sim = [[0.0] * n for _ in range(m)]
+    for i, b in enumerate(b_keys):
+        for j, s in enumerate(s_keys):
+            if abs(b - s) <= max_shift:
+                sim[i][j] = ngram_jaccard(b_txt[b], s_txt[s])
+
+    dp = [[0.0] * (n + 1) for _ in range(m + 1)]
+    back: list[list[tuple[int, int] | None]] = [[None] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            best = dp[i - 1][j]
+            choice = (i - 1, j)
+            if dp[i][j - 1] > best:
+                best = dp[i][j - 1]
+                choice = (i, j - 1)
+            s_ij = sim[i - 1][j - 1]
+            if s_ij >= min_sarga_sim and dp[i - 1][j - 1] + s_ij > best:
+                best = dp[i - 1][j - 1] + s_ij
+                choice = (i - 1, j - 1)
+            dp[i][j] = best
+            back[i][j] = choice
+
+    pairs: list[tuple[int | None, int | None]] = []
+    i, j = m, n
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and back[i][j] == (i - 1, j - 1):
+            pairs.append((b_keys[i - 1], s_keys[j - 1]))
+            i -= 1
+            j -= 1
+        elif i > 0 and (j == 0 or back[i][j] == (i - 1, j)):
+            pairs.append((b_keys[i - 1], None))
+            i -= 1
+        else:
+            pairs.append((None, s_keys[j - 1]))
+            j -= 1
+    pairs.reverse()
+    return pairs
+
+
 def merge_aligned_sundara_kanda(
     bori_by_sarga: dict[int, list[VerseRecord]],
     south_by_sarga: dict[int, list[VerseRecord]],
     *,
     min_similarity: float = 0.60,
 ) -> tuple[list[VerseRecord], dict[int, float]]:
-    """Merge BORI + Southern Sundara Kanda per sarga; attach Southern UID in `alt_uids` and
-    carry over English translations; keep Southern-only verses in the Southern namespace.
-    """
+    """Merge BORI + Southern Sundara Kanda using sarga-shift matching + verse-level 4-gram DP."""
     merged: list[VerseRecord] = []
     rates: dict[int, float] = {}
-    for sarga in sorted(set(bori_by_sarga) | set(south_by_sarga)):
-        pairs, rate = align_sarga_monotonic(
-            bori_by_sarga.get(sarga, []),
-            south_by_sarga.get(sarga, []),
-            min_similarity=min_similarity,
-        )
-        rates[sarga] = rate
+    sarga_pairs = _match_sargas_monotonic(bori_by_sarga, south_by_sarga)
+
+    for b_sarga, s_sarga in sarga_pairs:
+        b_list = bori_by_sarga.get(b_sarga, []) if b_sarga is not None else []
+        s_list = south_by_sarga.get(s_sarga, []) if s_sarga is not None else []
+        pairs, rate = align_sarga_monotonic(b_list, s_list, min_similarity=min_similarity)
+        if b_sarga is not None:
+            rates[b_sarga] = rate
         for b_v, s_v, _sim in pairs:
             if b_v is not None and s_v is not None:
                 v = b_v.model_copy(deep=True)

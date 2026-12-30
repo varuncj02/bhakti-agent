@@ -1,5 +1,5 @@
 # Cloud Build pipeline: builds and deploys the ADK 2.0 Cloud Run Service + Cloud Run Pipeline Job
-# directly from GitHub (zero local Docker or laptop execution).
+# directly from GitHub with Docker layer caching (--cache-from) for fast rebuilds.
 substitutions:
   _REGION: us-central1
   _REPO: bhakti-agent
@@ -7,10 +7,20 @@ substitutions:
   _PIPELINE_JOB: bhakti-pipeline
 
 steps:
-  # 1. Build lightweight ADK 2.0 serving container
+  # 0. Pull previous images for Docker layer cache (ignore error on very first build)
+  - name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest || true
+        docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest || true
+
+  # 1. Build lightweight ADK 2.0 serving container with layer cache
   - name: gcr.io/cloud-builders/docker
     args:
       - build
+      - --cache-from=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:latest
       - -t
       - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/agent:${BUILD_ID}
       - -t
@@ -19,10 +29,11 @@ steps:
       - Dockerfile
       - .
 
-  # 2. Build CPU Cloud Run Job pipeline container
+  # 2. Build CPU Cloud Run Job pipeline container with layer cache
   - name: gcr.io/cloud-builders/docker
     args:
       - build
+      - --cache-from=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:latest
       - -t
       - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/pipeline:${BUILD_ID}
       - -t

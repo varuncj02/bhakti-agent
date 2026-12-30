@@ -361,20 +361,24 @@ def paraphrase(
     run: Annotated[Path, typer.Option("--run")],
     dims: Annotated[str, typer.Option("--dims")] = "",
     model: Annotated[str, typer.Option("--model")] = "gemini-3-flash-preview",
+    workers: Annotated[int, typer.Option("--workers")] = 8,
 ) -> None:
-    """Step 4: Generate `p1` paraphrases for wording-stability checks."""
+    """Step 4: Generate `p1` paraphrases concurrently for the 47 questions (testing wording stability)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     bank = _load_bank(run)
     ledger = CostLedger(run / "cost_ledger.jsonl")
     target_dims = {d.strip() for d in dims.split(",") if d.strip()} if dims else None
 
-    updated = 0
-    for q in bank.questions:
-        if q.status == "dropped":
-            continue
-        if target_dims is not None and q.qid not in target_dims:
-            continue
-        if target_dims is None and "p1" in q.paraphrases:
-            continue
+    todo = [
+        q
+        for q in bank.questions
+        if q.status != "dropped"
+        and (target_dims is None or q.qid in target_dims)
+        and (target_dims is not None or "p1" not in q.paraphrases)
+    ]
+
+    def _one(q: QuestionSpec) -> tuple[str, str]:
         res = generate_structured_sync(
             model=model,
             system_instruction="Rewrite this annotation question with different wording while preserving its exact meaning and scope.",
@@ -384,11 +388,34 @@ def paraphrase(
             ledger=ledger,
             stage="paraphrase",
         )
-        q.paraphrases["p1"] = res.paraphrase_p1.strip()
-        updated += 1
+        return q.qid, res.paraphrase_p1.strip()
+
+    if todo:
+        with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as ex:
+            for qid, p1 in ex.map(_one, todo):
+                bank.by_id(qid).paraphrases["p1"] = p1
 
     _save_bank(run, bank)
-    console.print(f"[green]Generated p1 paraphrases[/green] for {updated} questions.")
+    console.print(f"[green]Generated p1 paraphrases[/green] for {len(todo)} questions.")
+
+
+@app.command(name="run-prep")
+def run_prep(
+    run: Annotated[Path, typer.Option("--run")],
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+    calib_n: Annotated[int, typer.Option("--calib-n")] = 600,
+    min_per_text: Annotated[int, typer.Option("--min-per-text")] = 45,
+    skip_postgres: Annotated[bool, typer.Option("--skip-postgres")] = False,
+) -> None:
+    """Combined single-container prep: parse -> load-postgres -> init -> paraphrase -> sample."""
+    base = _resolve_data_dir(data_dir)
+    parse(data_dir=base)
+    if not skip_postgres:
+        load_postgres(data_dir=base)
+    init(run=run, corpus=str(base / "03_enriched_jsonl" / "*.jsonl"))
+    paraphrase(run=run)
+    sample(run=run, name="calib", n=calib_n, min_per_text=min_per_text)
+    console.print(f"[bold green]run-prep complete[/bold green] for {run}")
 
 
 @app.command()
