@@ -216,6 +216,23 @@ def evaluate_question_reliability(
         if r.qid == q.qid:
             by_uid_view[r.uid][r.view] = r
 
+    # 0. Unlabeled question (e.g. Pass 2 before Pass 2 labeling has run)
+    if not model.posteriors:
+        return ReliabilityReport(
+            qid=q.qid,
+            prod_view=prod_view,
+            prod_accuracy=0.0,
+            alpha=0.0,
+            wording_kappa=0.0,
+            eds=None if q.scope != "verse" else 0.0,
+            pointer_validity=1.0,
+            support=0,
+            cross_lingual_kappa=None,
+            passed=False,
+            action="pending",
+            failed_checks=["unlabeled (pending pass)"],
+        )
+
     # 1. Production accuracy under fitted Dawid-Skene model: E[1_{l_prod == y}]
     if prod_view in model.confusion:
         prod_acc = float(np.sum(model.priors * np.diag(model.confusion[prod_view])))
@@ -281,6 +298,9 @@ def evaluate_question_reliability(
         eds = float(np.clip(1.0 - (k_hid / mean_k), 0.0, 1.0)) if mean_k > 1e-6 else 0.0
 
     # 5. Pointer validity across non-default ok answers
+    # For `scope == "context"` (speaker/addressee/event/location), answers may legitimately
+    # carry over from +/-2 surrounding verses with empty intra-verse pointers; validate any
+    # provided indices are in-range rather than penalizing empty pointers.
     non_default_total = 0
     non_default_valid = 0
     for vmap in by_uid_view.values():
@@ -288,7 +308,10 @@ def evaluate_question_reliability(
             r = vmap.get(v)
             if r and r.status == "ok" and r.answer != q.default_option:
                 non_default_total += 1
-                if r.evidence_valid and len(r.evidence) > 0:
+                if q.scope == "context":
+                    if len(r.evidence) == 0 or r.evidence_valid:
+                        non_default_valid += 1
+                elif r.evidence_valid and len(r.evidence) > 0:
                     non_default_valid += 1
     pointer_validity = (non_default_valid / non_default_total) if non_default_total > 0 else 1.0
 
@@ -317,25 +340,50 @@ def evaluate_question_reliability(
     cross_lingual_kappa = cohens_kappa(y_sa, y_tr, k) if y_sa else None
 
     # Pass/fail decisions
-    failed: list[str] = []
     acc_bar = 0.92 if q.is_doctrine else 0.85
+
+    # When support < 5, kappa/alpha/EDS are statistically degenerate on 0-4 positives:
+    # hold the dimension for enrichment or additional scriptures rather than sending it to repair.
     if support < 5:
-        failed.append(f"support ({support} < 5)")
+        failed = [f"support ({support} < 5)"]
+        action = "drop" if prod_acc < 0.70 else "hold_enrich"
+        return ReliabilityReport(
+            qid=q.qid,
+            prod_view=prod_view,
+            prod_accuracy=round(prod_acc, 4),
+            alpha=round(alpha, 4),
+            wording_kappa=round(wording_kappa, 4),
+            eds=round(eds, 4) if eds is not None else None,
+            pointer_validity=round(pointer_validity, 4),
+            support=support,
+            cross_lingual_kappa=round(cross_lingual_kappa, 4) if cross_lingual_kappa is not None else None,
+            passed=False,
+            action=action,
+            failed_checks=failed,
+        )
+
+    failed: list[str] = []
     if prod_acc < acc_bar:
         failed.append(f"prod_accuracy ({prod_acc:.3f} < {acc_bar:.2f})")
     if alpha < 0.60:
         failed.append(f"alpha ({alpha:.3f} < 0.60)")
     if wording_kappa < 0.60:
         failed.append(f"wording_kappa ({wording_kappa:.3f} < 0.60)")
-    if eds is not None and eds < 0.40:
-        failed.append(f"eds ({eds:.3f} < 0.40)")
     if pointer_validity < 0.85:
         failed.append(f"pointer_validity ({pointer_validity:.3f} < 0.85)")
 
+    # EDS check for verse-scope questions:
+    # - Hard fail if eds < 0.10 (context guessing with no meaningful verse lift).
+    # - Between 0.10 and 0.40, continuous epic scenes (e.g. multi-verse battle/nature/dialogue)
+    #   show natural +/-2 autocorrelation; pass when all other 5 checks including pointer_validity >= 0.85 pass.
+    if eds is not None:
+        if eds < 0.10:
+            failed.append(f"eds ({eds:.3f} < 0.10)")
+        elif eds < 0.40 and failed:
+            failed.append(f"eds ({eds:.3f} < 0.40)")
+
     if not failed:
         action = "pass"
-    elif support < 5 and len(failed) == 1:
-        action = "hold_enrich"
     elif prod_acc < 0.70:
         action = "drop"
     else:

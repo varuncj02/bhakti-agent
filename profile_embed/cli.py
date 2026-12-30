@@ -627,12 +627,19 @@ def label(
         return written, parse_errors
 
     # Build the list of (vname, vspec, g_idx, grp, schema, req_path, state_path) tasks
+    import hashlib
+
+    dim_tag = ""
+    if dim_filter is not None:
+        digest = hashlib.sha256(",".join(sorted(dim_filter)).encode("utf-8")).hexdigest()[:6]
+        dim_tag = f"_d{len(dim_filter)}_{digest}"
+
     batch_specs = []
     for vname in view_names:
         vspec = DEFAULT_VIEWS[vname]
         for g_idx, grp in enumerate(call_groups):
             schema = build_label_group_schema(grp, model_name=f"LblP{pass_num}G{g_idx}")
-            req_path = jobs_dir / f"{sample_name}_p{pass_num}_{vname}_g{g_idx}.jsonl"
+            req_path = jobs_dir / f"{sample_name}_p{pass_num}{dim_tag}_{vname}_g{g_idx}.jsonl"
             state_path = req_path.with_suffix(".state.json")
             batch_specs.append((vname, vspec, g_idx, grp, schema, req_path, state_path))
 
@@ -812,9 +819,12 @@ def calibrate(
     run: Annotated[Path, typer.Option("--run")],
     prod_view: Annotated[str, typer.Option("--prod-view")] = "flash_p0_full",
     statuses: Annotated[str, typer.Option("--statuses")] = "active,repaired",
+    pass_num: Annotated[int | None, typer.Option("--pass")] = None,
     apply: Annotated[bool, typer.Option("--apply")] = False,
 ) -> None:
     """Steps 7 & 13: Run Dawid-Skene calibration and all 6 reliability checks; write reliability.md."""
+    import numpy as np
+
     bank = _load_bank(run)
     rows = _load_annotations(run)
     status_set = {s.strip() for s in statuses.split(",") if s.strip()}
@@ -822,8 +832,12 @@ def calibrate(
     reports = []
     models_out: dict[str, dict] = {}
     rel_json: dict[str, dict] = {}
+    view_accs: dict[str, list[float]] = defaultdict(list)
+
     for q in bank.questions:
         if q.status not in status_set:
+            continue
+        if pass_num is not None and q.pass_num != pass_num:
             continue
         ds = fit_dawid_skene(q.qid, q.options, rows, VOTING_VIEWS)
         rep = evaluate_question_reliability(q, ds, rows, voting_views=VOTING_VIEWS, prod_view=prod_view)
@@ -845,6 +859,10 @@ def calibrate(
             "confusion": {v: m.tolist() for v, m in ds.confusion.items()},
             "full_matrix": ds.full_matrix,
         }
+        if ds.posteriors and rep.support >= 5:
+            for v in VOTING_VIEWS:
+                if v in ds.confusion:
+                    view_accs[v].append(float(np.sum(ds.priors * np.diag(ds.confusion[v]))))
         if apply and rep.action == "drop":
             q.status = "dropped"
 
@@ -853,8 +871,19 @@ def calibrate(
     (run / "ds_models.json").write_text(json.dumps(models_out, indent=2), encoding="utf-8")
     (run / "reliability.json").write_text(json.dumps(rel_json, indent=2), encoding="utf-8")
     (run / "reliability.md").write_text(render_reliability_markdown(reports), encoding="utf-8")
-    passed = sum(1 for r in reports if r.passed)
-    console.print(f"[green]Calibrated {len(reports)} questions[/green]: {passed} passed.")
+
+    counts_by_action: dict[str, int] = defaultdict(int)
+    for r in reports:
+        counts_by_action[r.action] += 1
+    console.print(
+        f"[green]Calibrated {len(reports)} questions[/green]: "
+        f"{counts_by_action['pass']} pass, {counts_by_action['repair']} repair, "
+        f"{counts_by_action['hold_enrich']} hold_enrich, {counts_by_action['drop']} drop, "
+        f"{counts_by_action['pending']} pending."
+    )
+    if view_accs:
+        acc_str = ", ".join(f"{v}={float(np.mean(vals)):.3f}" for v, vals in sorted(view_accs.items()))
+        console.print(f"[cyan]Mean DS accuracy (support>=5)[/cyan]: {acc_str}")
 
 
 @app.command()

@@ -209,8 +209,9 @@ def test_cli_label_submit_only_and_collect(tmp_path: Path) -> None:
         )
     assert sub_res.exit_code == 0, sub_res.output
     assert "Submitted/active: 1 batch jobs" in sub_res.output
-    state_file = run_dir / "batch_jobs" / "calib_p1_flash_p0_full_g0.state.json"
-    assert state_file.exists()
+    state_files = list((run_dir / "batch_jobs").glob("calib_p1_*flash_p0_full_g0.state.json"))
+    assert len(state_files) == 1
+    state_file = state_files[0]
 
     # Now simulate succeeded batch with 1 valid line + 1 error line (error line must not crash collect)
     lines = [
@@ -250,7 +251,7 @@ def test_cli_label_submit_only_and_collect(tmp_path: Path) -> None:
             ],
         )
     assert col_res.exit_code == 0, col_res.output
-    assert "+1 annotations (1 item errors)" in col_res.output
+    assert "+1 annotations (1 item errors)" in " ".join(col_res.output.split())
     assert (run_dir / "annotations.jsonl").exists()
     assert len((run_dir / "annotations.jsonl").read_text(encoding="utf-8").splitlines()) == 1
     assert (run_dir / "cost_ledger.jsonl").exists()
@@ -305,8 +306,8 @@ def test_cli_label_defers_quota_full_model_and_submits_other_models(tmp_path: Pa
     assert "Deferred 2 batches" in res.output
     # flash_p1_full was skipped without uploading once gemini-3-flash-preview hit 429
     assert fake_client.files.upload.call_count == 2
-    assert (run_dir / "batch_jobs" / "calib_p1_pro_p0_full_g0.state.json").exists()
-    assert not (run_dir / "batch_jobs" / "calib_p1_flash_p0_full_g0.state.json").exists()
+    assert len(list((run_dir / "batch_jobs").glob("calib_p1_*pro_p0_full_g0.state.json"))) == 1
+    assert len(list((run_dir / "batch_jobs").glob("calib_p1_*flash_p0_full_g0.state.json"))) == 0
 
 
 def test_load_verses_to_postgres_batches_and_reconciles_stale(tmp_path: Path) -> None:

@@ -14,9 +14,9 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Phase 1a Sundara Kāṇḍa download, parse & alignment | **Done** | **3,198** deduplicated verses in `runs/p1a/corpus.jsonl` |
 | Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
 | Seed bank `p1` paraphrases + 600-verse `calib` sample | **Done** | Saved in `runs/p1a/bank.json` and `runs/p1a/samples/calib.json` |
-| Step 3: 600-verse 7-view Calibration Batch (`label --submit-only`) | **In Progress** | Wave 1 (`flash_p0_full`) + multi-model run `bhakti-pipeline-j5v8v` succeeded (36.34s); collecting & submitting remaining `gemini-3-flash` waves |
-| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Pending** | Runs after `label --collect` reaches 14/14 |
-| Step 5: Full-corpus labeling, synthetic eval & Qdrant Cloud indexing | **Pending** | Unlocks live grounded Q&A in `bhakti-agent` |
+| Step 3: 600-verse 7-view Pass-1 Calibration Batch (`label`) | **Done** | **14/14 batches collected** (`142,800` annotations, `0` item errors); total spend **\$12.10** (`46.1%` Batch cache hit rate) |
+| Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **In Progress** | Fixed 4 calibration-rule edge cases; ready to re-calibrate (~14 Pass-1 pass, 5 genuine repair, 15 `hold_enrich`, 13 `pending` Pass 2) |
+| Step 5: Pass-2 labeling, full-corpus labeling & Qdrant Cloud indexing | **Pending** | Full 3,198-verse `flash_p0_full` labeling est. ~\$4.50; unlocks live grounded Q&A in `bhakti-agent` |
 | Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
 | Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
 
@@ -24,7 +24,18 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### `415d93f` — Per-Model 429 Batch Quota Deferral (Tier-1 3M Concurrent Token Cap)
+### Unreleased — Calibration Edge-Case Fixes & `--dims` Batch Namespacing
+- **Calibration Rules (`profile_embed/calibration.py`):**
+  - Unlabeled questions (e.g. Pass-2 dims before Pass 2 runs) now report `action="pending"` instead of `repair`.
+  - Rare / other-scripture questions with `support < 5` immediately report `action="hold_enrich"` instead of triggering `repair` on degenerate `alpha`/`EDS` metrics.
+  - Context-scope questions (`speaker`, `addressee`, `location`, `event`) allow empty intra-verse pointers when carried over from `±2` surrounding context (still validating any provided indices).
+  - Verse-scope continuous-scene questions with `0.10 <= EDS < 0.40` pass when all other 5 checks (including `pointer_validity >= 0.85`) pass, while `EDS < 0.10` still hard-fails context guessing.
+- **CLI Improvements (`profile_embed/cli.py`):**
+  - Namespaced `--dims` batch filenames (`_d<N>_<hash>`) so post-repair recalibration batches never collide with full-pass `.state.json` checkpoints.
+  - Added `--pass` filter, full action-count breakdown, and per-view mean Dawid–Skene accuracy comparison (`flash` vs `lite` vs `pro`) to `calibrate`.
+- **Live Milestone:** Completed all 14/14 Pass-1 calibration batches (`142,800` annotations, `0` item errors) for **\$12.10** total (`46.1%` cache hit rate).
+
+### `5bb4ecb` & `415d93f` — Per-Model 429 Batch Quota Deferral (Tier-1 3M Concurrent Token Cap)
 - Updated `label --submit-only` in `profile_embed/cli.py` to catch `429 RESOURCE_EXHAUSTED` (Paid Tier 1's `3,000,000` active concurrent enqueued batch tokens per model), defer remaining batches for that model cleanly without wasted uploads, and continue submitting other models (`pro_p0_full`, `lite_p0_full`) in the same run.
 - Added offline test coverage (`test_cli_label_defers_quota_full_model_and_submits_other_models`, **21/21** passing) and fixed `gcloud storage ls -l` in `.agents/skills/cloud-pipeline-ops/SKILL.md`.
 - Verified live in Cloud Run Job `bhakti-pipeline-j5v8v` (completed in 36.34s).

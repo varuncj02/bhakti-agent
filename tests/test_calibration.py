@@ -114,6 +114,63 @@ def test_eds_catches_context_guessing() -> None:
 
     ds = fit_dawid_skene(q.qid, q.options, rows, VOTING_VIEWS)
     rep = evaluate_question_reliability(q, ds, rows, voting_views=VOTING_VIEWS)
-    assert rep.eds is not None and rep.eds < 0.40
+    assert rep.eds is not None and rep.eds < 0.10
     assert rep.passed is False
     assert rep.action == "repair"
+
+
+def test_unlabeled_pending_rare_hold_enrich_and_context_scope_pointers() -> None:
+    bank = build_seed_bank()
+
+    # 1. Unlabeled Pass-2 question returns action="pending"
+    q_p2 = bank.by_id("q_strength")
+    ds_empty = fit_dawid_skene(q_p2.qid, q_p2.options, [], VOTING_VIEWS)
+    rep_p2 = evaluate_question_reliability(q_p2, ds_empty, [], voting_views=VOTING_VIEWS)
+    assert rep_p2.action == "pending"
+    assert rep_p2.passed is False
+
+    # 2. Rare dimension with 0 non-default positives returns hold_enrich (not repair)
+    q_rare = bank.by_id("d_maya")
+    rare_rows = [
+        AnnotationRow(
+            uid=f"v:{i:03d}",
+            qid=q_rare.qid,
+            view=v,
+            answer=q_rare.default_option,
+            raw_answer=q_rare.default_option,
+            evidence=[],
+            evidence_valid=True,
+            status="ok",
+        )
+        for i in range(40)
+        for v in [*VOTING_VIEWS, "flash_p0_ablated"]
+    ]
+    ds_rare = fit_dawid_skene(q_rare.qid, q_rare.options, rare_rows, VOTING_VIEWS)
+    rep_rare = evaluate_question_reliability(q_rare, ds_rare, rare_rows, voting_views=VOTING_VIEWS)
+    assert rep_rare.support == 0
+    assert rep_rare.action == "hold_enrich"
+
+    # 3. Context-scope question (`speaker`) passes when non-default answers rely on +/-2 context (evidence=[])
+    q_ctx = bank.by_id("speaker")
+    ctx_rows: list[AnnotationRow] = []
+    for i in range(60):
+        ans = "hanuman" if i < 25 else "narrator"
+        for v in VOTING_VIEWS:
+            ctx_rows.append(
+                AnnotationRow(
+                    uid=f"v:{i:03d}",
+                    qid=q_ctx.qid,
+                    view=v,
+                    answer=ans,
+                    raw_answer=ans,
+                    evidence=[],
+                    evidence_valid=ans != "hanuman",
+                    status="ok",
+                )
+            )
+    ds_ctx = fit_dawid_skene(q_ctx.qid, q_ctx.options, ctx_rows, VOTING_VIEWS)
+    rep_ctx = evaluate_question_reliability(q_ctx, ds_ctx, ctx_rows, voting_views=VOTING_VIEWS)
+    assert rep_ctx.eds is None
+    assert rep_ctx.pointer_validity == 1.0
+    assert rep_ctx.action == "pass"
+
