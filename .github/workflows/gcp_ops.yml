@@ -113,19 +113,34 @@ jobs:
             --format="value(textPayload)"
           exit "${STATUS}"
 
-      - name: Probe live bhakti-agent Cloud Run service with full ADK trace
+      - name: Resolve bhakti-agent Cloud Run URL
+        id: svc
         if: ${{ inputs.action == 'test-agent' }}
-        env:
-          BHAKTI_PROBE_QUERIES: ${{ inputs.queries }}
         run: |
           SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" \
             --region="${GCP_REGION}" \
             --project="${GCP_PROJECT_ID}" \
             --format="value(status.url)")
-          CLOUD_RUN_ID_TOKEN=$(gcloud auth print-identity-token --audiences="${SERVICE_URL}")
-          export BHAKTI_SERVICE_URL="${SERVICE_URL}"
-          export CLOUD_RUN_ID_TOKEN
-          python3 scripts/live_agent_probe.py
+          echo "url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Mint Cloud Run OIDC ID token via keyless WIF
+        id: idtoken
+        if: ${{ inputs.action == 'test-agent' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ steps.svc.outputs.url }}
+          id_token_include_email: true
+
+      - name: Probe live bhakti-agent Cloud Run service with full ADK trace
+        if: ${{ inputs.action == 'test-agent' }}
+        env:
+          BHAKTI_SERVICE_URL: ${{ steps.svc.outputs.url }}
+          CLOUD_RUN_ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          BHAKTI_PROBE_QUERIES: ${{ inputs.queries }}
+        run: python3 scripts/live_agent_probe.py
 
       - name: Inspect GCS bucket artifact
         if: ${{ inputs.action == 'inspect-gcs' }}

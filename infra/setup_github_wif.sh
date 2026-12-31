@@ -49,10 +49,13 @@ gcloud iam workload-identity-pools providers create-oidc "${PROVIDER_ID}" \
   --project="${PROJECT_ID}"
 
 echo "==> Creating least-privilege service account (${SA_EMAIL})..."
-gcloud iam service-accounts describe "${SA_EMAIL}" --project="${PROJECT_ID}" >/dev/null 2>&1 || \
-gcloud iam service-accounts create "${SA_NAME}" \
-  --display-name="GitHub Actions CI/CD Deployer (Bhakti Agent)" \
-  --project="${PROJECT_ID}"
+if ! gcloud iam service-accounts describe "${SA_EMAIL}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  gcloud iam service-accounts create "${SA_NAME}" \
+    --display-name="GitHub Actions CI/CD Deployer (Bhakti Agent)" \
+    --project="${PROJECT_ID}"
+  echo "Waiting 10s for new service account IAM propagation..."
+  sleep 10
+fi
 
 echo "==> Granting scoped IAM roles to ${SA_EMAIL}..."
 for ROLE in \
@@ -60,7 +63,7 @@ for ROLE in \
   roles/run.developer \
   roles/run.invoker \
   roles/logging.viewer \
-  roles/storage.objectAdmin \
+  roles/storage.admin \
   roles/iam.serviceAccountUser \
   roles/serviceusage.serviceUsageConsumer
 do
