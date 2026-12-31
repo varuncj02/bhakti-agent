@@ -13,7 +13,9 @@ build/
 !.env.example
 data/
 runs/
+eval_runs/
 *.jsonl
+!evals/*.jsonl
 *.sqlite
 *.db
 .DS_Store
