@@ -177,3 +177,53 @@ def test_gretil_parser_and_monotonic_alignment() -> None:
     pairs, rate = align_sarga_monotonic(bori, southern, min_similarity=0.60)
     assert rate == 1.0
     assert any(b is None and s is not None and s.uid.endswith(":002") for b, s, _ in pairs)
+
+
+def test_unlabeled_and_legacy_zero_support_dimension_guards() -> None:
+    from profile_embed.models import PosteriorRow
+    from profile_embed.retrieval import (
+        initialize_rarity_weights,
+        is_dimension_indexed,
+        is_option_populated,
+    )
+
+    bank = build_seed_bank()
+    q_p1 = bank.by_id("speaker")
+    q_p2 = bank.by_id("q_protector")
+    q_benefit = bank.by_id("p_benefit")
+
+    # New weights from Pass-1-only posteriors: Pass-2 dims get w=0, lam=0 and excluded from indexed_qids
+    posteriors = [
+        PosteriorRow(
+            uid="u1",
+            qid="speaker",
+            probs={"hanuman": 0.9, "narrator": 0.1},
+            top_option="hanuman",
+        ),
+        PosteriorRow(
+            uid="u1",
+            qid="p_benefit",
+            probs={"none": 1.0},
+            top_option="none",
+        ),
+    ]
+    w_new = initialize_rarity_weights(bank, posteriors)
+    assert is_dimension_indexed(q_p1, w_new) is True
+    assert is_dimension_indexed(q_p2, w_new) is False
+    assert w_new.lam["q_protector"] == 0.0
+    assert is_option_populated(q_p1, "hanuman", w_new) is True
+    assert is_option_populated(q_benefit, "protection_fearlessness", w_new) is False
+
+    # Legacy weights file (no indexed_qids; unlabeled Pass-2 dims sit at eps floor ~9.2103 on all options)
+    w_legacy = ProfileWeights(
+        w={
+            **{f"speaker={o}": (0.5 if o == "hanuman" else 2.3) for o in q_p1.options},
+            **{f"q_protector={o}": 9.21034 for o in q_p2.options},
+            **{f"p_benefit={o}": (0.01 if o == "none" else 9.21034) for o in q_benefit.options},
+        },
+        lam={"speaker": 1.15, "q_protector": 4.60517, "p_benefit": 4.60517},
+    )
+    assert is_dimension_indexed(q_p1, w_legacy) is True
+    assert is_dimension_indexed(q_p2, w_legacy) is False
+    assert is_option_populated(q_benefit, "protection_fearlessness", w_legacy) is False
+    assert is_option_populated(q_p1, "hanuman", w_legacy) is True

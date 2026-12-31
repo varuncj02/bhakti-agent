@@ -1,0 +1,138 @@
+name: GCP Ops & Deploy (Keyless OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Cloud operation to execute"
+        required: true
+        type: choice
+        default: test-agent
+        options:
+          - deploy-agent
+          - deploy-pipeline
+          - deploy-all
+          - run-pipeline
+          - test-agent
+          - inspect-gcs
+      pipeline_args:
+        description: "For run-pipeline: pipe-delimited CLI args (e.g. cost|--run|/mnt/data/runs/p1a)"
+        required: false
+        default: "cost|--run|/mnt/data/runs/p1a"
+        type: string
+      queries:
+        description: "For test-agent: one or more queries separated by '||' (blank = default 3-query suite)"
+        required: false
+        default: ""
+        type: string
+      gcs_path:
+        description: "For inspect-gcs: relative path inside gs://<PROJECT>-bhakti-data/ (e.g. runs/p1a/reliability.md)"
+        required: false
+        default: "runs/p1a/"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  gcp-ops:
+    runs-on: ubuntu-latest
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'bhakti-agent-prod' }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      SERVICE_NAME: bhakti-agent
+      PIPELINE_JOB: bhakti-pipeline
+    steps:
+      - name: Check OIDC configuration
+        if: ${{ vars.GCP_WIF_PROVIDER == '' || vars.GCP_WIF_SERVICE_ACCOUNT == '' }}
+        run: |
+          echo "ERROR: Set repository variables GCP_WIF_PROVIDER and GCP_WIF_SERVICE_ACCOUNT first."
+          echo "Run 'bash infra/setup_github_wif.sh' once in Google Cloud Shell."
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via keyless OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Deploy bhakti-agent (fast agent-only Cloud Build)
+        if: ${{ inputs.action == 'deploy-agent' }}
+        run: |
+          gcloud builds submit --config cloudbuild.agent.yaml --project="${GCP_PROJECT_ID}" .
+          gcloud run services describe "${SERVICE_NAME}" \
+            --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" \
+            --format="table(status.url,status.latestReadyRevisionName)"
+
+      - name: Deploy bhakti-pipeline (fast pipeline-only Cloud Build)
+        if: ${{ inputs.action == 'deploy-pipeline' }}
+        run: |
+          gcloud builds submit --config cloudbuild.pipeline.yaml --project="${GCP_PROJECT_ID}" .
+
+      - name: Deploy bhakti-agent + bhakti-pipeline (parallel Cloud Build)
+        if: ${{ inputs.action == 'deploy-all' }}
+        run: |
+          gcloud builds submit --config cloudbuild.yaml --project="${GCP_PROJECT_ID}" .
+
+      - name: Execute bhakti-pipeline Cloud Run Job & stream logs
+        if: ${{ inputs.action == 'run-pipeline' }}
+        env:
+          PIPELINE_ARGS: ${{ inputs.pipeline_args }}
+        run: |
+          set +e
+          gcloud run jobs execute "${PIPELINE_JOB}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --args="^|^${PIPELINE_ARGS}" \
+            --wait
+          STATUS=$?
+          set -e
+          EXEC=$(gcloud run jobs executions list \
+            --job="${PIPELINE_JOB}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --limit=1 \
+            --format="value(metadata.name)")
+          echo "=== Execution logs for ${EXEC} ==="
+          gcloud logging read \
+            "resource.labels.job_name=\"${PIPELINE_JOB}\" AND labels.\"run.googleapis.com/execution_name\"=\"${EXEC}\" AND NOT textPayload:\"gcsfuse\"" \
+            --project="${GCP_PROJECT_ID}" \
+            --limit=100 \
+            --order=asc \
+            --format="value(textPayload)"
+          exit "${STATUS}"
+
+      - name: Probe live bhakti-agent Cloud Run service with full ADK trace
+        if: ${{ inputs.action == 'test-agent' }}
+        env:
+          BHAKTI_PROBE_QUERIES: ${{ inputs.queries }}
+        run: |
+          SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --format="value(status.url)")
+          CLOUD_RUN_ID_TOKEN=$(gcloud auth print-identity-token --audiences="${SERVICE_URL}")
+          export BHAKTI_SERVICE_URL="${SERVICE_URL}"
+          export CLOUD_RUN_ID_TOKEN
+          python3 scripts/live_agent_probe.py
+
+      - name: Inspect GCS bucket artifact
+        if: ${{ inputs.action == 'inspect-gcs' }}
+        env:
+          GCS_PATH: ${{ inputs.gcs_path }}
+        run: |
+          URI="gs://${GCP_PROJECT_ID}-bhakti-data/${GCS_PATH}"
+          if [[ "${URI}" == */ ]]; then
+            gcloud storage ls -l "${URI}"
+          else
+            gcloud storage cat "${URI}" | head -n 200
+          fi

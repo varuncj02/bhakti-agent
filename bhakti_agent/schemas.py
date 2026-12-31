@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
-from profile_embed.models import DimensionExplanation, RetrievalHit
+from profile_embed.models import DimensionExplanation, RetrievalHit, TargetPick
 
 
 class HydratedVerse(BaseModel):
@@ -28,6 +30,9 @@ class RetrievalChannelOutput(BaseModel):
     query: str
     channel: str
     hits: list[RetrievalHit] = Field(default_factory=list)
+    active_picks: list[TargetPick] = Field(default_factory=list)
+    dropped_picks: list[str] = Field(default_factory=list)
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
 
 
 class HydratedContext(BaseModel):
@@ -36,6 +41,10 @@ class HydratedContext(BaseModel):
     query: str
     verses: list[HydratedVerse] = Field(default_factory=list)
     distinct_sampradayas: list[str] = Field(default_factory=list)
+    retrieval_summary: str = Field(
+        default="",
+        description="Compact diagnostic summary of active profile picks, channel counts, and fusion explanations.",
+    )
     retry_feedback: list[str] = Field(default_factory=list)
 
 
@@ -55,6 +64,21 @@ class GroundedAnswer(BaseModel):
 
     abstained: bool = Field(
         description="True if the provided verses do not support answering the user's question."
+    )
+    answer_mode: Literal["direct", "exemplary_guidance", "abstained"] = Field(
+        default="direct",
+        description=(
+            "Use 'direct' for explicit textual/factual answers, 'exemplary_guidance' for life or "
+            "devotional guidance grounded in narrative examples/prayers/counsel from the verses, "
+            "and 'abstained' when scripture does not support the claim."
+        ),
+    )
+    reasoning_summary: str = Field(
+        default="",
+        description=(
+            "Concise 1-3 sentence trace explaining why this answer_mode was chosen and how the "
+            "cited hydrated verses support the response (for ADK trace inspection)."
+        ),
     )
     direct_answer: str = Field(
         description="Concise grounded summary answer, or clear abstention message if unsupported."

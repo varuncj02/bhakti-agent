@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -14,10 +14,15 @@ from profile_embed.models import (
     DimensionExplanation,
     PosteriorRow,
     QuestionBank,
+    QuestionSpec,
     RetrievalHit,
     TargetProfile,
     VerseRecord,
 )
+
+# Any dimension with >= 1 normalized posterior row over <= 18 options has min_o w_{d,o} <= ln(18) ~= 2.89.
+# A weight >= 9.0 corresponds to freq <= 1.2e-4 (the eps=1e-4 floor for zero observed probability mass).
+UNOBSERVED_WEIGHT_THRESHOLD = 9.0
 
 
 @dataclass
@@ -26,13 +31,56 @@ class ProfileWeights:
 
     w: dict[str, float]  # key: f"{qid}={option}" -> >= 0
     lam: dict[str, float]  # key: qid -> >= 0
+    indexed_qids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"w": self.w, "lam": self.lam}
+        out: dict[str, Any] = {"w": self.w, "lam": self.lam}
+        if self.indexed_qids:
+            out["indexed_qids"] = list(self.indexed_qids)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProfileWeights:
-        return cls(w=dict(data["w"]), lam=dict(data["lam"]))
+        return cls(
+            w=dict(data["w"]),
+            lam=dict(data["lam"]),
+            indexed_qids=list(data.get("indexed_qids", [])),
+        )
+
+
+def is_dimension_indexed(
+    q: QuestionSpec,
+    weights: ProfileWeights,
+    *,
+    max_unobserved_w: float = UNOBSERVED_WEIGHT_THRESHOLD,
+) -> bool:
+    """Return True if dimension `q` has real posterior coverage in `weights`.
+
+    Handles both new weight files (explicit `indexed_qids` or zeroed unlabeled weights)
+    and legacy weight files (where unlabeled dims hit the eps=1e-4 floor ~= 9.21 on every option).
+    """
+    if weights.indexed_qids:
+        return q.qid in weights.indexed_qids
+    if not q.options:
+        return False
+    opt_ws = [float(weights.w.get(f"{q.qid}={opt}", 0.0)) for opt in q.options]
+    if float(weights.lam.get(q.qid, 0.0)) <= 0.0 and max(opt_ws, default=0.0) <= 0.0:
+        return False
+    return not all(w >= max_unobserved_w for w in opt_ws)
+
+
+def is_option_populated(
+    q: QuestionSpec,
+    option: str,
+    weights: ProfileWeights,
+    *,
+    max_unobserved_w: float = UNOBSERVED_WEIGHT_THRESHOLD,
+) -> bool:
+    """Return True if `(q.qid, option)` has non-zero support in the indexed corpus."""
+    if not is_dimension_indexed(q, weights, max_unobserved_w=max_unobserved_w):
+        return False
+    w_do = float(weights.w.get(f"{q.qid}={option}", 0.0))
+    return 0.0 < w_do < max_unobserved_w
 
 
 def initialize_rarity_weights(
@@ -40,7 +88,21 @@ def initialize_rarity_weights(
     posteriors: list[PosteriorRow],
     eps: float = 1e-4,
 ) -> ProfileWeights:
-    """Initialize w_{d,o} = log(1 / freq(d,o)) and lambda_d = 0.5 * median_o w_{d,o}."""
+    """Initialize w_{d,o} = log(1 / freq(d,o)) and lambda_d = 0.5 * median_o w_{d,o}.
+
+    - When `posteriors` is empty (offline fallback without a mounted weights file), returns
+      neutral uniform weights (`w=1.0, lam=0.5`) across all questions.
+    - When `posteriors` is non-empty, unlabeled dimensions (e.g., Pass-2 dims before Pass 2
+      is executed) receive zero weights (`w=0.0, lam=0.0`) and are omitted from `indexed_qids`
+      so they never inflict phantom mismatch penalties during Qdrant sparse search.
+    """
+    if not posteriors:
+        return ProfileWeights(
+            w={f"{q.qid}={opt}": 1.0 for q in bank.questions for opt in q.options},
+            lam={q.qid: 0.5 for q in bank.questions},
+            indexed_qids=[],
+        )
+
     sums: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = defaultdict(int)
     for row in posteriors:
@@ -50,8 +112,15 @@ def initialize_rarity_weights(
 
     w: dict[str, float] = {}
     lam: dict[str, float] = {}
+    indexed_qids: list[str] = []
     for q in bank.questions:
-        n_q = max(1, counts.get(q.qid, 1))
+        n_q = counts.get(q.qid, 0)
+        if n_q <= 0:
+            for opt in q.options:
+                w[f"{q.qid}={opt}"] = 0.0
+            lam[q.qid] = 0.0
+            continue
+        indexed_qids.append(q.qid)
         dim_ws: list[float] = []
         for opt in q.options:
             key = f"{q.qid}={opt}"
@@ -60,7 +129,7 @@ def initialize_rarity_weights(
             w[key] = val
             dim_ws.append(val)
         lam[q.qid] = 0.5 * float(np.median(dim_ws)) if dim_ws else 0.5
-    return ProfileWeights(w=w, lam=lam)
+    return ProfileWeights(w=w, lam=lam, indexed_qids=indexed_qids)
 
 
 def verse_sparse_vector(
@@ -222,6 +291,7 @@ def learn_profile_weights(
     return ProfileWeights(
         w={k: round(float(opt_theta[w_idx[k]]), 6) for k in w_keys},
         lam={k: round(float(opt_theta[lam_idx[k]]), 6) for k in lam_keys},
+        indexed_qids=list(prior_weights.indexed_qids),
     )
 
 

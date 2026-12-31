@@ -26,7 +26,13 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Live ADK `response_schema` Fix (`additionalProperties`), `DEFAULT_ROUTE` & Fast Agent Build
+### Unreleased — Indexed-Only Retrieval Guard, Grounded Exemplary Guidance, ADK Thought Traces & Keyless CI/CD
+- **Fixed unlabeled-dimension `-2.3026` phantom penalty:** Updated `initialize_rarity_weights` (`profile_embed/retrieval.py`) to track `indexed_qids` and zero-weight unlabeled dimensions (e.g., Pass-2 dims before Pass 2 runs), plus added `is_dimension_indexed` / `is_option_populated` guards (compatible with both new and legacy GCS `weights_prior.json` files).
+- **Indexed-only ADK query profilers & rich trace observability:** Updated `_build_profile_agents`, `profile_retrieve`, `fuse_and_hydrate`, and `citation_gate` (`bhakti_agent/`) to pack only indexed dimensions (2 parallel calls for Pass-1-only corpora), enable `include_thoughts=True` on profile and answer agents, record `temp:profile_trace` / `temp:bm25_trace` / `temp:retrieval_summary` / `temp:citation_gate_trace` (per-claim NLI verdicts) in ADK state, and add `answer_mode` (`direct` | `exemplary_guidance` | `abstained`) + `reasoning_summary` to `GroundedAnswer`.
+- **Grounded exemplary guidance for life/devotional questions:** Upgraded `ANSWER_SYSTEM_INSTRUCTION` (`bhakti_agent/agent.py`) and `TARGET_PROFILE_RULES` (`profile_embed/prompts.py`) so reflective/devotional questions (e.g., stress, fear, grief) synthesize grounded guidance from narrative examples/prayers/counsel (still 100% NLI-verified) while keeping hard abstention for unsupported factual/folklore claims.
+- **Free GitHub Actions CI/CD + Keyless GCP Ops Bridge:** Added `.github/workflows/ci.yml` (Ruff + pytest + ADK graph check), `.github/workflows/gcp_ops.yml` (keyless OIDC deploys, Cloud Run Job execution with log streaming, live ADK trace probing, GCS inspection), `scripts/live_agent_probe.py`, and one-time `infra/setup_github_wif.sh`.
+
+### `91e1580` — Live ADK `response_schema` Fix (`additionalProperties`), `DEFAULT_ROUTE` & Fast Agent Build
 - Removed `ConfigDict(extra="forbid")` from `build_label_group_schema` and `build_target_profile_schema` (`profile_embed/schemas.py`) so Gemini Developer API (`v1beta`) accepts `profile_group_1/2/3` structured outputs without `400 INVALID_ARGUMENT: Unknown name "additional_properties"`.
 - Added `DEFAULT_ROUTE: abstain_or_prune` fallback to `citation_gate` in `bhakti_agent/agent.py` (clears ADK 2.17 Web UI `[NO DEFAULT]` warning).
 - Added fast agent-only [`cloudbuild.agent.yaml`](cloudbuild.agent.yaml) and mounted GCS read-only at `/mnt/data` on `bhakti-agent` so live queries load the repaired `bank.json` and calibrated `weights_prior.json`.

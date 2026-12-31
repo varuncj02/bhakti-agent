@@ -31,6 +31,7 @@ Rules:
 2. Be conservative: leave almost all dimensions as option="unspecified", priority="none". Most questions pin only 1 to 4 dimensions total.
 3. Mark a pinned dimension priority="required" only when the user explicitly asks for it, and priority="preferred" when it is strongly implied.
 4. Never guess dimensions the user did not ask about.
+5. For practical life-guidance, emotional, or devotional advice questions (e.g., handling stress, fear, grief, doubt, or hardship), map the query with priority="preferred" onto relevant ethical, devotional, or counsel dimensions present in this slice (such as counsel/teaching or prayer verse functions, ethics/dharma, remembrance/grace/surrender, or emotional-state/perseverance qualities if present), rather than over-pinning rare phalaśruti outcome dimensions.
 """
 
 

@@ -90,23 +90,24 @@ def check_verbatim_sanskrit(text: str, hydrated_verses: list[HydratedVerse]) -> 
     return errors
 
 
-def verify_grounded_answer(
+def verify_grounded_answer_detailed(
     draft: GroundedAnswer,
     hydrated_verses: list[HydratedVerse],
     *,
     run_nli: bool = True,
     nli_checker: NliChecker | None = None,
-) -> list[str]:
-    """Run all deterministic citation_gate checks. Returns empty list on PASS."""
+) -> tuple[list[str], list[dict[str, object]]]:
+    """Run all deterministic citation_gate checks and return `(errors, claim_verdicts)`."""
     if draft.abstained:
-        return []
+        return [], []
 
     errors: list[str] = []
+    verdicts: list[dict[str, object]] = []
     by_uid = {v.uid: v for v in hydrated_verses}
 
     if not hydrated_verses:
         errors.append("No hydrated verses available; must abstain when scripture provides no evidence.")
-        return errors
+        return errors, verdicts
 
     if not draft.claims:
         errors.append("Non-abstained answer must include at least one cited claim.")
@@ -118,13 +119,26 @@ def verify_grounded_answer(
     checker = nli_checker or gemini_flash_lite_nli_check
 
     for idx, claim in enumerate(draft.claims):
-        errors.extend(check_verbatim_sanskrit(claim.statement, hydrated_verses))
+        claim_verbatim_errs = check_verbatim_sanskrit(claim.statement, hydrated_verses)
+        errors.extend(claim_verbatim_errs)
+        verdict: dict[str, object] = {
+            "claim_idx": idx,
+            "cited_uids": list(claim.cited_uids),
+            "verbatim_ok": not claim_verbatim_errs,
+            "nli_checked": False,
+            "nli_entailed": None,
+            "nli_reason": "",
+        }
         if not claim.cited_uids:
             errors.append(f"Claim #{idx} has no cited_uids: '{claim.statement[:80]}'")
+            verdict["nli_reason"] = "missing_cited_uids"
+            verdicts.append(verdict)
             continue
         missing = [u for u in claim.cited_uids if u not in by_uid]
         if missing:
             errors.append(f"Claim #{idx} cites unknown or unhydrated UIDs: {missing}")
+            verdict["nli_reason"] = f"unknown_uids:{missing}"
+            verdicts.append(verdict)
             continue
         cited_objs = [by_uid[u] for u in claim.cited_uids]
         for v in cited_objs:
@@ -133,8 +147,12 @@ def verify_grounded_answer(
         # 2. Per-claim NLI entailment check
         if run_nli:
             ok, reason = checker(claim.statement, cited_objs)
+            verdict["nli_checked"] = True
+            verdict["nli_entailed"] = ok
+            verdict["nli_reason"] = reason
             if not ok:
                 errors.append(f"Claim #{idx} failed NLI entailment ({reason}): '{claim.statement[:80]}'")
+        verdicts.append(verdict)
 
     # 3. Sampradaya separation check
     if len(cited_traditions) > 1 and not draft.tradition_notes.strip():
@@ -143,6 +161,23 @@ def verify_grounded_answer(
             "but `tradition_notes` is empty; keep sampradāya readings explicitly separate."
         )
 
+    return errors, verdicts
+
+
+def verify_grounded_answer(
+    draft: GroundedAnswer,
+    hydrated_verses: list[HydratedVerse],
+    *,
+    run_nli: bool = True,
+    nli_checker: NliChecker | None = None,
+) -> list[str]:
+    """Run all deterministic citation_gate checks. Returns empty list on PASS."""
+    errors, _ = verify_grounded_answer_detailed(
+        draft,
+        hydrated_verses,
+        run_nli=run_nli,
+        nli_checker=nli_checker,
+    )
     return errors
 
 
@@ -161,6 +196,8 @@ def prune_or_abstain(draft: GroundedAnswer, hydrated_verses: list[HydratedVerse]
     if not valid_claims:
         return GroundedAnswer(
             abstained=True,
+            answer_mode="abstained",
+            reasoning_summary="Pruned after verification failed twice with no surviving verified claims.",
             direct_answer=(
                 "The four indexed Hanuman scriptures in Phase 1a (Sundara Kāṇḍa, Adhyātma Rāmāyaṇa, "
                 "Hanumān Cālīsā, and Vāyu Stuti) do not contain verified verse support for this claim."
@@ -171,6 +208,8 @@ def prune_or_abstain(draft: GroundedAnswer, hydrated_verses: list[HydratedVerse]
 
     return GroundedAnswer(
         abstained=False,
+        answer_mode=draft.answer_mode if draft.answer_mode != "abstained" else "direct",
+        reasoning_summary=draft.reasoning_summary or "Kept verified claims after deterministic pruning.",
         direct_answer=" ".join(c.statement for c in valid_claims),
         claims=valid_claims,
         tradition_notes=draft.tradition_notes,
