@@ -102,9 +102,11 @@ def _print_trace(result: dict[str, Any]) -> None:
                     )
                     if parsed.get("reasoning_summary"):
                         print(f"[{idx:02d} {author}] REASONING: {parsed['reasoning_summary']}")
+                    if parsed.get("direct_answer"):
+                        final_message = parsed["direct_answer"]
                 except json.JSONDecodeError:
                     print(f"[{idx:02d} {author}] RAW: {text[:300]}")
-            elif author in ("emit_answer", "abstain_or_prune"):
+            elif not text.lstrip().startswith("{"):
                 final_message = text
 
     print("-" * 80)

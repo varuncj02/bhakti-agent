@@ -28,15 +28,21 @@ Before making non-trivial changes, consult:
    - Never pass `sampradaya`, `canon_layer`, or unapproved `episode_title` into labeling prompts.
    - Never renumber permanent option IDs (`0..200`) in `profile_embed/seed.py`; dropped questions leave tombstones and new questions append new IDs.
    - Never blend readings from different traditions (*sampradāyas*) or fabricate verse text/citations.
+7. **Strict Cost Guardrails & Non-Circular Execution:**
+   - **Never run paid Gemini Batch jobs (`label`, `synth`, `target`, `pool`, `repair`) without stating the estimated USD cost and getting explicit user confirmation first.**
+   - **Never run unbounded retry/probe loops** against live Cloud Run or Gemini APIs. Limit live `test-agent` probes to 1–3 targeted queries after an actual agent change, and always verify logic offline with `pytest` first.
+   - **Never deploy on docs-only commits.** Use fast targeted builds (`deploy-agent` or `deploy-pipeline`) instead of `deploy-all` unless both changed.
+   - **Avoid circular approaches:** Before modifying code or re-running a failed cloud step, diagnose the exact root cause from logs/traces once, fix it cleanly with a regression test, and verify once.
 
 ## Repository Map
 
 | Path | Role | Scoped Rules |
 |---|---|---|
 | `profile_embed/` | Seed bank v0, schemas, Gemini Batch client & cost ledger, Dawid–Skene calibration, sparse retrieval & weight learning, boosting, 26-step Typer CLI (`profile-embed`) | [`profile_embed/AGENTS.md`](profile_embed/AGENTS.md) |
-| `bhakti_agent/` | Google ADK 2.0 `Workflow` (`root_agent` + `app`), cached target profilers, Qdrant+Neon retrieval/fusion nodes, Gemini 3.1 Pro answerer, deterministic + Flash-Lite NLI `citation_gate` | [`bhakti_agent/AGENTS.md`](bhakti_agent/AGENTS.md) |
+| `bhakti_agent/` | Google ADK 2.0 `Workflow` (`root_agent` + `app`), indexed-only cached target profilers, Qdrant+Neon retrieval/fusion nodes, Gemini 3.1 Pro answerer (`direct` / `exemplary_guidance` / `abstained`), deterministic + Flash-Lite NLI `citation_gate` | [`bhakti_agent/AGENTS.md`](bhakti_agent/AGENTS.md) |
 | `pipelines/` | Phase 1a downloads, BORI/Southern Sundara Kāṇḍa aligner, Awadhi/Sanskrit parsers, optional ByT5 GPU morph enricher, batched Postgres loader | [`pipelines/AGENTS.md`](pipelines/AGENTS.md) |
-| `infra/` & `cloudbuild*.yaml` | GCP bootstrap script and Cloud Build pipelines (`cloudbuild.pipeline.yaml` for fast pipeline-only deploys; `cloudbuild.yaml` for parallel agent+pipeline deploys; `cloudbuild.gpu.yaml` for L4 GPU job) | — |
+| `.github/workflows/` & `scripts/` | Automated CI (`ci.yml`), keyless OIDC GCP Ops & Deploy (`gcp_ops.yml`), and zero-dep live ADK trace probe (`scripts/live_agent_probe.py`) | — |
+| `infra/` & `cloudbuild*.yaml` | GCP bootstrap & keyless OIDC WIF setup (`setup_cloud.sh`, `setup_github_wif.sh`) and targeted Cloud Build pipelines (`cloudbuild.agent.yaml`, `cloudbuild.pipeline.yaml`, `cloudbuild.yaml`, `cloudbuild.gpu.yaml`) | — |
 | `evals/` | Golden ADK evalset (`hanuman_golden.evalset.json`) and thresholds (`test_config.json`) | — |
 | `tests/` | Unit & end-to-end offline tests (no network/API calls required) | — |
 
@@ -45,11 +51,18 @@ Before making non-trivial changes, consult:
 Always run both lint and tests before committing or pushing:
 
 ```bash
-.venv/bin/ruff check profile_embed bhakti_agent pipelines tests
+.venv/bin/ruff check profile_embed bhakti_agent pipelines tests scripts
 .venv/bin/pytest -v
 ```
 
-Cloud deployments (run in Google Cloud Shell — never requires local Docker):
-- **Pipeline-only change (~1 min):** `gcloud builds submit --config cloudbuild.pipeline.yaml .`
-- **Agent + Pipeline change (parallel):** `gcloud builds submit --config cloudbuild.yaml .`
+### Live Cloud Endpoints & Keyless OIDC Ops (Zero Laptop / Zero Static Keys)
+- **Live Cloud Run ADK Service:** `bhakti-agent` (`us-central1`, private authenticated IAM, `min-instances=0`, `512Mi`).
+- **Live Cloud Run Pipeline Job:** `bhakti-pipeline` (`us-central1`, `2 vCPU`, `4 GiB`, GCS FUSE `/mnt/data`).
+- **Keyless GitHub Actions Bridge (`.github/workflows/gcp_ops.yml`):**
+  - **Agent-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-agent`
+  - **Pipeline-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-pipeline`
+  - **Full parallel deploy:** `gh workflow run gcp_ops.yml -f action=deploy-all`
+  - **Run pipeline job + stream logs:** `gh workflow run gcp_ops.yml -f action=run-pipeline -f pipeline_args="cost|--run|/mnt/data/runs/p1a"`
+  - **Bounded live trace probe (1–3 queries):** `gh workflow run gcp_ops.yml -f action=test-agent -f queries="q1||q2"`
+  - **Read-only GCS inspection:** `gh workflow run gcp_ops.yml -f action=inspect-gcs -f gcs_path="runs/p1a/"`
 - **Update `CHANGELOG.md`** whenever shipping a meaningful feature, bug fix, or cloud state milestone.

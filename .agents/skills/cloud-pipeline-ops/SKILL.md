@@ -12,9 +12,22 @@ description: >-
 
 All pipeline steps run inside the serverless `bhakti-pipeline` Cloud Run Job (`us-central1`, GCS bucket `gs://<PROJECT_ID>-bhakti-data` mounted at `/mnt/data`). Never run long jobs on a laptop.
 
-## 1. Fast Deploy (Pipeline Only vs Full Stack)
+> **Cost Guardrail:** Always state the estimated Gemini API cost and get explicit user approval before triggering any paid batch step (`label`, `repair`, `synth`, `target`, `pool`). Read-only checks (`inspect-gcs`, `cost`) are free.
+
+## 0. Keyless OIDC Ops Bridge (Preferred — Runs Directly via `gh`)
 
 ```bash
+gh workflow run gcp_ops.yml -f action=deploy-pipeline
+gh workflow run gcp_ops.yml -f action=run-pipeline -f pipeline_args="cost|--run|/mnt/data/runs/p1a"
+gh workflow run gcp_ops.yml -f action=inspect-gcs -f gcs_path="runs/p1a/"
+```
+
+## 1. Fast Deploy (Pipeline Only vs Full Stack in Cloud Shell)
+
+```bash
+# Agent-only changes (~1m15s–3m, skips bhakti-pipeline Job)
+gcloud builds submit --config cloudbuild.agent.yaml .
+
 # Pipeline-only changes (~1m15s, skips bhakti-agent Cloud Run Service)
 gcloud builds submit --config cloudbuild.pipeline.yaml .
 

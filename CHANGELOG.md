@@ -9,7 +9,8 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Component / Milestone | Status | Notes |
 |---|---|---|
 | GCP infra (`Secret Manager`, `Artifact Registry`, GCS bucket, `qdrant-keepalive` scheduler) | **Live** | `gs://bhakti-agent-prod-bhakti-data`, 3-day Qdrant keep-alive active |
-| Cloud Run ADK 2.0 Service (`bhakti-agent`) | **Deployed** | Private authenticated service, `min-instances=0`, `512Mi` RAM |
+| Cloud Run ADK 2.0 Service (`bhakti-agent`) | **Live (Upgraded)** | Private authenticated service, `min-instances=0`, `512Mi` RAM; Milestone 1 deployed via OIDC (`52924385368`) & verified on 3-query suite (`52924833290`) |
+| Keyless GitHub Actions CI/CD + GCP Ops Bridge | **Live** | `ci.yml` (Ruff + 26 pytest + ADK smoke check) & `gcp_ops.yml` (OIDC WIF deploy/pipeline/probe/GCS) |
 | Cloud Run CPU Pipeline Job (`bhakti-pipeline`) | **Deployed** | Fast pipeline-only deploy (`cloudbuild.pipeline.yaml`, ~1m14s) |
 | Phase 1a Sundara Kāṇḍa download, parse & alignment | **Done** | **3,198** deduplicated verses in `runs/p1a/corpus.jsonl` |
 | Neon Serverless Postgres sync (`verses` table) | **Done** | Synced & reconciled to exact 3,198 canonical verses (5.57s) |
@@ -18,19 +19,23 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 | Step 4: Dawid–Skene Calibration (`calibrate --apply`) & Repair | **Done** | Pass-1 calibration + repair locked in (`flash_p0_full=0.974`) |
 | Step 5: Full 3,198-verse Pass-1 labeling & calibrated posteriors | **Done** | **10/10 chunks collected** (`$3.92`), **`108,732` calibrated posterior rows** written (`$19.55` cumulative total!) |
 | Step 6: Qdrant Cloud indexing (`index`) & Live ADK 2.0 Q&A | **Live!** | **3,198 verses indexed** into `bhakti_verses_v1` (`bhakti-pipeline-24wf2`); `qdrant-keepalive` updated to authenticated `:6333/collections` |
-| Step 7: Pass 2 (`q_strength`..`q_grief_doubt`, `event`) + Synthetic Eval | **Next** | Auto-gated by Pass-1 posteriors; unlocks Hanuman-quality search + L-BFGS-B learned weights |
-| Optional Cloudflare-blocked texts (*Hanumān Cālīsā*, *Vāyu Stuti*, *Adhyātma Rāmāyaṇa*) | **Pending** | Manual upload to `gs://bhakti-agent-prod-bhakti-data/01_raw/` |
+| Step 7: Add *Hanumān Cālīsā*, *Vāyu Stuti*, *Adhyātma Rāmāyaṇa* + Pass 2 + Synthetic Eval | **Next** | Upload remaining texts to `01_raw/`, run Pass 2 (`q_*`, `event`), and run `synth`/`learn`/`eval` |
 | Optional ByT5-Sanskrit GPU Job (`bhakti-gpu-enrich`) | **Blocked on quota** | New project has `0` L4 quota (`g.co/cloudrun/gpu-quota`); CPU path unblocked |
 
 ---
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — Indexed-Only Retrieval Guard, Grounded Exemplary Guidance, ADK Thought Traces & Keyless CI/CD
+### `e76dbe6`..HEAD — Milestone 1 Live Verified: Indexed-Only Retrieval, Grounded Exemplary Guidance, ADK Thought Traces & Keyless OIDC CI/CD
 - **Fixed unlabeled-dimension `-2.3026` phantom penalty:** Updated `initialize_rarity_weights` (`profile_embed/retrieval.py`) to track `indexed_qids` and zero-weight unlabeled dimensions (e.g., Pass-2 dims before Pass 2 runs), plus added `is_dimension_indexed` / `is_option_populated` guards (compatible with both new and legacy GCS `weights_prior.json` files).
 - **Indexed-only ADK query profilers & rich trace observability:** Updated `_build_profile_agents`, `profile_retrieve`, `fuse_and_hydrate`, and `citation_gate` (`bhakti_agent/`) to pack only indexed dimensions (2 parallel calls for Pass-1-only corpora), enable `include_thoughts=True` on profile and answer agents, record `temp:profile_trace` / `temp:bm25_trace` / `temp:retrieval_summary` / `temp:citation_gate_trace` (per-claim NLI verdicts) in ADK state, and add `answer_mode` (`direct` | `exemplary_guidance` | `abstained`) + `reasoning_summary` to `GroundedAnswer`.
 - **Grounded exemplary guidance for life/devotional questions:** Upgraded `ANSWER_SYSTEM_INSTRUCTION` (`bhakti_agent/agent.py`) and `TARGET_PROFILE_RULES` (`profile_embed/prompts.py`) so reflective/devotional questions (e.g., stress, fear, grief) synthesize grounded guidance from narrative examples/prayers/counsel (still 100% NLI-verified) while keeping hard abstention for unsupported factual/folklore claims.
-- **Free GitHub Actions CI/CD + Keyless GCP Ops Bridge:** Added `.github/workflows/ci.yml` (Ruff + pytest + ADK graph check), `.github/workflows/gcp_ops.yml` (keyless OIDC deploys, Cloud Run Job execution with log streaming, live ADK trace probing, GCS inspection), `scripts/live_agent_probe.py`, and one-time `infra/setup_github_wif.sh`.
+- **Free GitHub Actions CI/CD + Keyless GCP Ops Bridge:** Added `.github/workflows/ci.yml` (`actions/checkout@v6` for SHA-256 repo + Ruff + pytest + ADK smoke check), `.github/workflows/gcp_ops.yml` (keyless OIDC deploys, Cloud Run Job execution with log streaming, live ADK trace probing via WIF ID token, GCS inspection), `scripts/live_agent_probe.py`, and one-time `infra/setup_github_wif.sh`.
+- **Live Verification (`52924385368` + `52924833290`):**
+  - Direct fact (*"Ashoka grove proof"*): `EVENTS=11` (2 indexed profile groups), `mode=direct`, `abstained=False`, `claims=2`, passed NLI first try.
+  - Ambiguous life-guidance (*"stress and trouble"*): `mode=exemplary_guidance`, `abstained=False`, NLI `RETRY` refined 4→3 strictly entailed claims and `PASS`ed (previously abstained!).
+  - Unsupported folklore (*"sindoor story"*): `mode=abstained`, `abstained=True`, `claims=0` (12.27s).
+- **AI-Readiness & Cost Guardrails:** Added Invariant #7 (strict cost confirmation & non-circular execution) and live OIDC endpoint docs across `AGENTS.md` and `.agents/skills/`.
 
 ### `91e1580` — Live ADK `response_schema` Fix (`additionalProperties`), `DEFAULT_ROUTE` & Fast Agent Build
 - Removed `ConfigDict(extra="forbid")` from `build_label_group_schema` and `build_target_profile_schema` (`profile_embed/schemas.py`) so Gemini Developer API (`v1beta`) accepts `profile_group_1/2/3` structured outputs without `400 INVALID_ARGUMENT: Unknown name "additional_properties"`.
