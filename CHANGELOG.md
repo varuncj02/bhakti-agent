@@ -26,7 +26,16 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### `e76dbe6`..HEAD — Milestone 1 Live Verified: Indexed-Only Retrieval, Grounded Exemplary Guidance, ADK Thought Traces & Keyless OIDC CI/CD
+### Unreleased — First-Class Eval-Driven Development (EDD) System & 24-Case Golden Suite
+- **Expanded Golden Dataset (`evals/golden_v1.jsonl` + synced `evals/hanuman_golden.evalset.json`):** 24 realistic test cases spanning 5 buckets (`direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`), tagged `sundara_only` (13) vs `full_phase1a` (11) for clean pre-/post-Milestone-2 benchmarking.
+- **4-Layer Eval Engine (`bhakti_agent/evals.py` + `scripts/run_eval.py`):**
+  1. **Deterministic checks:** `answer_mode`, abstention precision/recall, citation UID integrity, required scripture/UID prefix coverage, verbatim Devanagari/IAST, *sampradāya* separation, retrieval hygiene.
+  2. **ADK 2.0 Graph Trajectory checks:** node execution path, `citation_gate` attempts/routes (first-pass vs retry recovery), terminal node, thought summary presence, latency p50/p95.
+  3. **Golden-dependent LLM-as-a-Judge (`JudgeRubricScore`):** Gemini 3 Flash 1–5 structured rubrics (`helpfulness_and_directness`, `scriptural_faithfulness`, `sampradaya_separation`, `boundary_calibration`) with pass/fail rationale.
+  4. **Persistent GCS Eval Run Store & Baseline Diffing:** wired `action=run-eval` into `.github/workflows/gcp_ops.yml` to persist immutable `gs://<PROJECT>-bhakti-data/eval_runs/<run_id>/{summary.json,cases.jsonl,report.md}` bundles, auto-diff against `latest_baseline.json`, and render directly to GitHub Step Summary.
+- **Offline Tests:** Added `tests/test_eval_runner.py` verifying dataset integrity, ADK sync, Gemini judge schema safety, deterministic + trajectory failure detection, and baseline diff reports (**28/28** passing).
+
+### `e76dbe6`..`92986f5` — Milestone 1 Live Verified: Indexed-Only Retrieval, Grounded Exemplary Guidance, ADK Thought Traces & Keyless OIDC CI/CD
 - **Fixed unlabeled-dimension `-2.3026` phantom penalty:** Updated `initialize_rarity_weights` (`profile_embed/retrieval.py`) to track `indexed_qids` and zero-weight unlabeled dimensions (e.g., Pass-2 dims before Pass 2 runs), plus added `is_dimension_indexed` / `is_option_populated` guards (compatible with both new and legacy GCS `weights_prior.json` files).
 - **Indexed-only ADK query profilers & rich trace observability:** Updated `_build_profile_agents`, `profile_retrieve`, `fuse_and_hydrate`, and `citation_gate` (`bhakti_agent/`) to pack only indexed dimensions (2 parallel calls for Pass-1-only corpora), enable `include_thoughts=True` on profile and answer agents, record `temp:profile_trace` / `temp:bm25_trace` / `temp:retrieval_summary` / `temp:citation_gate_trace` (per-claim NLI verdicts) in ADK state, and add `answer_mode` (`direct` | `exemplary_guidance` | `abstained`) + `reasoning_summary` to `GroundedAnswer`.
 - **Grounded exemplary guidance for life/devotional questions:** Upgraded `ANSWER_SYSTEM_INSTRUCTION` (`bhakti_agent/agent.py`) and `TARGET_PROFILE_RULES` (`profile_embed/prompts.py`) so reflective/devotional questions (e.g., stress, fear, grief) synthesize grounded guidance from narrative examples/prayers/counsel (still 100% NLI-verified) while keeping hard abstention for unsupported factual/folklore claims.

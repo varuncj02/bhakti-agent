@@ -43,7 +43,7 @@ Before making non-trivial changes, consult:
 | `pipelines/` | Phase 1a downloads, BORI/Southern Sundara Kāṇḍa aligner, Awadhi/Sanskrit parsers, optional ByT5 GPU morph enricher, batched Postgres loader | [`pipelines/AGENTS.md`](pipelines/AGENTS.md) |
 | `.github/workflows/` & `scripts/` | Automated CI (`ci.yml`), keyless OIDC GCP Ops & Deploy (`gcp_ops.yml`), and zero-dep live ADK trace probe (`scripts/live_agent_probe.py`) | — |
 | `infra/` & `cloudbuild*.yaml` | GCP bootstrap & keyless OIDC WIF setup (`setup_cloud.sh`, `setup_github_wif.sh`) and targeted Cloud Build pipelines (`cloudbuild.agent.yaml`, `cloudbuild.pipeline.yaml`, `cloudbuild.yaml`, `cloudbuild.gpu.yaml`) | — |
-| `evals/` | Golden ADK evalset (`hanuman_golden.evalset.json`) and thresholds (`test_config.json`) | — |
+| `evals/` | Canonical 24-case golden dataset (`golden_v1.jsonl`), synced ADK evalset (`hanuman_golden.evalset.json`), and judge thresholds (`test_config.json`) | — |
 | `tests/` | Unit & end-to-end offline tests (no network/API calls required) | — |
 
 ## Verification & Deploy Contract
@@ -58,11 +58,13 @@ Always run both lint and tests before committing or pushing:
 ### Live Cloud Endpoints & Keyless OIDC Ops (Zero Laptop / Zero Static Keys)
 - **Live Cloud Run ADK Service:** `bhakti-agent` (`us-central1`, private authenticated IAM, `min-instances=0`, `512Mi`).
 - **Live Cloud Run Pipeline Job:** `bhakti-pipeline` (`us-central1`, `2 vCPU`, `4 GiB`, GCS FUSE `/mnt/data`).
+- **Persistent Eval Run Store:** `gs://<PROJECT>-bhakti-data/eval_runs/<run_id>/{summary.json,cases.jsonl,report.md}` + `latest_baseline.json`.
 - **Keyless GitHub Actions Bridge (`.github/workflows/gcp_ops.yml`):**
   - **Agent-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-agent`
   - **Pipeline-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-pipeline`
   - **Full parallel deploy:** `gh workflow run gcp_ops.yml -f action=deploy-all`
   - **Run pipeline job + stream logs:** `gh workflow run gcp_ops.yml -f action=run-pipeline -f pipeline_args="cost|--run|/mnt/data/runs/p1a"`
   - **Bounded live trace probe (1–3 queries):** `gh workflow run gcp_ops.yml -f action=test-agent -f queries="q1||q2"`
+  - **First-class Golden Eval (det + trajectory + optional LLM judge + GCS store):** `gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=sundara_only -f eval_judge=false`
   - **Read-only GCS inspection:** `gh workflow run gcp_ops.yml -f action=inspect-gcs -f gcs_path="runs/p1a/"`
 - **Update `CHANGELOG.md`** whenever shipping a meaningful feature, bug fix, or cloud state milestone.

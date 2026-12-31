@@ -24,14 +24,22 @@ Confirm specifically that `tests/test_adk_workflow.py` passes:
 - `test_indexed_only_profile_agents_and_thought_traces` (verifies unlabeled Pass-2 dims are excluded, `include_thoughts=True` is set, and `exemplary_guidance` + NLI verdicts work).
 - `test_golden_evalset_is_valid_json` (verifies `evals/hanuman_golden.evalset.json`).
 
-## 2. ADK Golden Evaluation
+## 2. First-Class Eval-Driven Development (`evals/golden_v1.jsonl` + `bhakti_agent/evals.py`)
 
-Once Qdrant Cloud and Neon Postgres are populated and `GOOGLE_API_KEY` is configured:
+Golden cases live in `evals/golden_v1.jsonl` (24 cases across `direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`, tagged `sundara_only` vs `full_phase1a`). Whenever editing `golden_v1.jsonl`, sync ADK's native `.evalset.json`:
 
 ```bash
-adk eval bhakti_agent evals/hanuman_golden.evalset.json \
-  --config_file_path=evals/test_config.json \
-  --print_detailed_results
+PYTHONPATH=. .venv/bin/python scripts/run_eval.py --sync-adk-evalset
+```
+
+Run the live 4-layer evaluation suite (Deterministic + ADK Graph Trajectory + optional Gemini 3 Flash LLM-as-a-Judge + persistent GCS store `gs://<PROJECT>-bhakti-data/eval_runs/`):
+
+```bash
+# Pre-Milestone-2 baseline (13 sundara_only cases, deterministic + trajectory, ~$0.13 agent cost)
+gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=sundara_only -f eval_judge=false -f promote_baseline=true
+
+# Full 24-case post-Milestone-2 eval with LLM-as-a-Judge (~$0.30 total)
+gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=all -f eval_judge=true
 ```
 
 Check all three answer modes:
@@ -57,4 +65,4 @@ gcloud run services proxy bhakti-agent --region=us-central1 --port=8080
 ## Guardrails
 - Keep `Dockerfile` free of PyTorch/Transformers so `bhakti-agent` stays within `512Mi` RAM and cold-starts fast at `min-instances=0`.
 - Keep `GOOGLE_GENAI_API_VERSION=v1beta` set on the Cloud Run service environment.
-- **Cost guardrail:** Never run unbounded live probe loops; run at most one bounded 1–3 query `test-agent` check after an actual code change, and never redeploy on docs-only commits.
+- **Cost guardrail:** Never run unbounded live probe/eval loops; verify eval logic offline with `tests/test_eval_runner.py` first, state estimated USD cost before running full live eval suites, and never redeploy on docs-only commits.

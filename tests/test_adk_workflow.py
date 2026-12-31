@@ -105,8 +105,8 @@ def test_citation_gate_uid_verbatim_sanskrit_sampradaya_and_nli() -> None:
 
 def test_golden_evalset_is_valid_json() -> None:
     data = json.loads(Path("evals/hanuman_golden.evalset.json").read_text(encoding="utf-8"))
-    assert data["eval_set_id"] == "hanuman_golden_v0"
-    assert len(data["eval_cases"]) >= 3
+    assert data["eval_set_id"] == "hanuman_golden_v1"
+    assert len(data["eval_cases"]) >= 24
 
 
 def test_indexed_only_profile_agents_and_thought_traces(tmp_path: Path, monkeypatch) -> None:

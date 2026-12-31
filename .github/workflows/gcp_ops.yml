@@ -14,6 +14,7 @@ on:
           - deploy-all
           - run-pipeline
           - test-agent
+          - run-eval
           - inspect-gcs
       pipeline_args:
         description: "For run-pipeline: pipe-delimited CLI args (e.g. cost|--run|/mnt/data/runs/p1a)"
@@ -25,6 +26,41 @@ on:
         required: false
         default: ""
         type: string
+      eval_scope:
+        description: "For run-eval: golden dataset scope (sundara_only | full_phase1a | all)"
+        required: false
+        default: "sundara_only"
+        type: choice
+        options:
+          - sundara_only
+          - full_phase1a
+          - all
+      eval_category:
+        description: "For run-eval: optional single category filter (blank = all categories)"
+        required: false
+        default: ""
+        type: string
+      eval_limit:
+        description: "For run-eval: max cases to run (0 = all matching in scope)"
+        required: false
+        default: "0"
+        type: string
+      eval_judge:
+        description: "For run-eval: enable Gemini 3 Flash LLM-as-a-Judge autorater (true/false)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      promote_baseline:
+        description: "For run-eval: copy summary.json to gs://<PROJECT>-bhakti-data/eval_runs/latest_baseline.json"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
       gcs_path:
         description: "For inspect-gcs: relative path inside gs://<PROJECT>-bhakti-data/ (e.g. runs/p1a/reliability.md)"
         required: false
@@ -115,7 +151,7 @@ jobs:
 
       - name: Resolve bhakti-agent Cloud Run URL
         id: svc
-        if: ${{ inputs.action == 'test-agent' }}
+        if: ${{ inputs.action == 'test-agent' || inputs.action == 'run-eval' }}
         run: |
           SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" \
             --region="${GCP_REGION}" \
@@ -125,7 +161,7 @@ jobs:
 
       - name: Mint Cloud Run OIDC ID token via keyless WIF
         id: idtoken
-        if: ${{ inputs.action == 'test-agent' }}
+        if: ${{ inputs.action == 'test-agent' || inputs.action == 'run-eval' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -141,6 +177,65 @@ jobs:
           CLOUD_RUN_ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
           BHAKTI_PROBE_QUERIES: ${{ inputs.queries }}
         run: python3 scripts/live_agent_probe.py
+
+      - name: Set up Python 3.12 for Golden Eval Suite
+        if: ${{ inputs.action == 'run-eval' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install project eval dependencies
+        if: ${{ inputs.action == 'run-eval' }}
+        run: pip install --quiet -e .
+
+      - name: Run Golden Eval Suite & Persist to GCS
+        id: eval
+        if: ${{ inputs.action == 'run-eval' }}
+        env:
+          BHAKTI_SERVICE_URL: ${{ steps.svc.outputs.url }}
+          CLOUD_RUN_ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          EVAL_SCOPE: ${{ inputs.eval_scope }}
+          EVAL_CATEGORY: ${{ inputs.eval_category }}
+          EVAL_LIMIT: ${{ inputs.eval_limit }}
+          EVAL_JUDGE: ${{ inputs.eval_judge }}
+          PROMOTE_BASELINE: ${{ inputs.promote_baseline }}
+          GOOGLE_GENAI_API_VERSION: v1beta
+        run: |
+          mkdir -p /tmp/eval_runs
+          BASELINE_ARG=""
+          if gcloud storage cp "gs://${GCP_PROJECT_ID}-bhakti-data/eval_runs/latest_baseline.json" /tmp/baseline.json 2>/dev/null; then
+            BASELINE_ARG="--baseline /tmp/baseline.json"
+          fi
+          JUDGE_ARG=""
+          if [[ "${EVAL_JUDGE}" == "true" ]]; then
+            GOOGLE_API_KEY="$(gcloud secrets versions access latest --secret=google-api-key --project="${GCP_PROJECT_ID}")"
+            export GOOGLE_API_KEY
+            JUDGE_ARG="--judge"
+          fi
+          CAT_ARG=""
+          if [[ -n "${EVAL_CATEGORY}" ]]; then
+            CAT_ARG="--category ${EVAL_CATEGORY}"
+          fi
+          PYTHONPATH=. python3 scripts/run_eval.py \
+            --golden evals/golden_v1.jsonl \
+            --scope "${EVAL_SCOPE}" \
+            --limit "${EVAL_LIMIT}" \
+            --out-dir /tmp/eval_runs \
+            ${CAT_ARG} ${BASELINE_ARG} ${JUDGE_ARG}
+
+      - name: Upload eval bundle to persistent GCS store
+        if: ${{ inputs.action == 'run-eval' && steps.eval.outputs.run_id != '' }}
+        env:
+          RUN_ID: ${{ steps.eval.outputs.run_id }}
+          RUN_DIR: ${{ steps.eval.outputs.run_dir }}
+          PROMOTE_BASELINE: ${{ inputs.promote_baseline }}
+        run: |
+          gcloud storage cp -r "${RUN_DIR}" "gs://${GCP_PROJECT_ID}-bhakti-data/eval_runs/"
+          if [[ "${PROMOTE_BASELINE}" == "true" ]]; then
+            gcloud storage cp "${RUN_DIR}/summary.json" "gs://${GCP_PROJECT_ID}-bhakti-data/eval_runs/latest_baseline.json"
+            echo "Promoted ${RUN_ID} as latest_baseline.json"
+          fi
 
       - name: Inspect GCS bucket artifact
         if: ${{ inputs.action == 'inspect-gcs' }}
