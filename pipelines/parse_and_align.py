@@ -174,6 +174,170 @@ def parse_valmiki_net_sarga_html(html: str, sarga: int) -> list[VerseRecord]:
 # ---------------------------------------------------------------------------
 # 3. Adhyatma Ramayana (sanskritdocuments.org ITX + Lala Baij Nath English)
 # ---------------------------------------------------------------------------
+ADHYATMA_KANDAS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
+    (1, "Bala Kanda", ("bala", "baala")),
+    (2, "Ayodhya Kanda", ("ayodhya",)),
+    (3, "Aranya Kanda", ("aranya",)),
+    (4, "Kishkindha Kanda", ("kishkindha", "kiskindha")),
+    (5, "Sundara Kanda", ("sundara",)),
+    (6, "Yuddha Kanda", ("yuddha", "lanka")),
+    (7, "Uttara Kanda", ("uttara",)),
+)
+
+_ADHYATMA_BY_NUM: dict[int, str] = {num: name for num, name, _ in ADHYATMA_KANDAS}
+
+_ITX_META_LINE_RE = re.compile(
+    r"^(?:text\s*title|file\s*name|itxtitle|engtitle|encoded\s*by|proofread\s*by|"
+    r"latest\s*update|send\s*corrections(?:\s*to)?|site\s*access|description|"
+    r"language|document\s*format|reference|notes|category|author|source|copyright|"
+    r"acknowledgements?|transliterated\s*by)\s*[:\-]",
+    re.IGNORECASE,
+)
+
+_SANSKRIT_ORDINAL_SARGAS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (16, ("shodasha", "sodasha", "shodasa", "sodasa")),
+    (15, ("panchadasha", "pancadasha", "panchadasa", "pancadasa")),
+    (14, ("chaturdasha", "caturdasha", "chaturdasa", "caturdasa")),
+    (13, ("trayodasha", "trayodasa")),
+    (12, ("dvadasha", "dvadasa", "dwadasha", "dwadasa")),
+    (11, ("ekadasha", "ekadasa")),
+    (10, ("dashama", "dasama")),
+    (9, ("navama",)),
+    (8, ("ashtama", "astama")),
+    (7, ("saptama",)),
+    (6, ("shashtha", "shashta", "shastha", "sastha", "sasta")),
+    (5, ("panchama", "pancama")),
+    (4, ("chaturtha", "caturtha")),
+    (3, ("trritiya", "tritiya", "trtiya", "trutiya")),
+    (2, ("dvitiya", "dwitiya")),
+    (1, ("prathama",)),
+)
+
+
+def _ascii_fold(text: str) -> str:
+    """Fold Unicode text to lowercase ASCII by stripping combining marks."""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", text) if unicodedata.category(ch) != "Mn"
+    ).lower()
+
+
+def _has_devanagari_letters(text: str) -> bool:
+    return any("\u0905" <= ch <= "\u0963" for ch in text)
+
+
+def resolve_adhyatma_kanda(filename: str) -> tuple[int, str] | None:
+    """Resolve an Adhyatma Ramayana filename to `(kanda_num, kanda_name)` or `None`."""
+    name = Path(filename).name
+    stem = re.sub(r"(?:\.(?:en|itx|txt|html|htm))+$", "", name, flags=re.IGNORECASE)
+    if not stem or stem == name:
+        stem = Path(name).stem
+    folded = _ascii_fold(stem)
+
+    # 1. Prefer bounded kanda name tokens
+    for k_num, k_name, aliases in ADHYATMA_KANDAS:
+        for alias in aliases:
+            if re.search(rf"(?:^|[^a-z]){re.escape(alias)}(?:[^a-z]|$)", folded):
+                return k_num, k_name
+
+    # 2. Match glued/mixed-case ITRANS filenames (e.g. `adhyAtmarAmAyaNa1bAlakANDa.itx`)
+    for k_num, k_name, aliases in ADHYATMA_KANDAS:
+        for alias in aliases:
+            if re.search(
+                rf"(?:^|[^a-z]|[0-9]|ramayana|adhyatma){re.escape(alias)}(?:kanda|kand|kaanda|[^a-z]|$)",
+                folded,
+            ):
+                return k_num, k_name
+
+    # 3. Fall back to explicit bounded kanda number 1..7
+    m_pure = re.fullmatch(r"0?([1-7])", folded)
+    if m_pure:
+        k_num = int(m_pure.group(1))
+        return k_num, _ADHYATMA_BY_NUM[k_num]
+
+    m_num = re.search(r"(?:^|[_.\-\s])0?([1-7])(?:[_.\-\s]|$)", folded)
+    if m_num:
+        k_num = int(m_num.group(1))
+        return k_num, _ADHYATMA_BY_NUM[k_num]
+
+    m_pref = re.search(r"(?:kanda|kand|ar|adhyatma)[_\-\s]*0?([1-7])(?:[^0-9]|$)", folded)
+    if m_pref:
+        k_num = int(m_pref.group(1))
+        return k_num, _ADHYATMA_BY_NUM[k_num]
+
+    return None
+
+
+def find_adhyatma_translation_file(
+    itx_path: Path,
+    kanda_num: int,
+    adhyatma_dir: Path,
+) -> Path | None:
+    """Discover an optional Baij Nath `.txt` translation file matching an Adhyatma kanda."""
+    for candidate in (
+        adhyatma_dir / f"{itx_path.stem}.en.txt",
+        adhyatma_dir / f"{itx_path.stem}_en.txt",
+        adhyatma_dir / f"{itx_path.stem}.txt",
+    ):
+        if candidate.is_file():
+            return candidate
+
+    search_dirs = [adhyatma_dir]
+    baij_dir = adhyatma_dir / "baij_nath"
+    if baij_dir.is_dir():
+        search_dirs.append(baij_dir)
+
+    for directory in search_dirs:
+        for txt_path in sorted(directory.glob("*.txt")):
+            resolved = resolve_adhyatma_kanda(txt_path.name)
+            if resolved is not None and resolved[0] == kanda_num:
+                return txt_path
+    return None
+
+
+def _fold_header_text(line: str) -> str:
+    txt = line.translate(_DEV_DIGITS)
+    if _has_devanagari_letters(txt):
+        txt = transliterate(normalize_nfc(txt), sanscript.DEVANAGARI, sanscript.IAST)
+    txt = _ascii_fold(txt)
+    # Normalize ITRANS tilde nasals (e.g. pa~nchama -> panchama)
+    txt = txt.replace("~n", "n").replace("~", "")
+    return txt
+
+
+def _is_adhyatma_colophon(line: str) -> bool:
+    folded = _fold_header_text(line)
+    if re.search(
+        r"\biti\b.*(?:adhyatma\s*ramayan|srimadadhyatma|shrimadadhyatma|"
+        r"umamaheshvara|umamahesvara|samapt|sargah?|sargo|kande|kanda)",
+        folded,
+    ):
+        return True
+    if re.search(r"\b(?:sargah?|sargo|kandah?|kando|adhyayah?)\s+samapt", folded):
+        return True
+    return bool(re.search(r"^\s*(?:shri|sri)?\s*adhyatmaramayan.*samapt", folded))
+
+
+def _parse_adhyatma_sarga_header(line: str) -> int | None:
+    stripped = line.strip(" \t|%#\\।॥")
+    if not stripped or len(stripped.split()) > 6:
+        return None
+    if "||" in stripped or "॥" in stripped:
+        return None
+    folded = _fold_header_text(stripped)
+    m_after = re.search(r"\b(?:sargah?|sargo|chapter|canto)(?:\s+|[:\-]\s*)(\d+)\b", folded)
+    if m_after:
+        return int(m_after.group(1))
+    m_before = re.search(r"\b(\d+)\s+(?:sargah?|sargo|chapter|canto)\b", folded)
+    if m_before:
+        return int(m_before.group(1))
+    if re.search(r"\b(?:sargah?|sargo|adhyayah?|adhyayo)\b", folded):
+        for s_num, aliases in _SANSKRIT_ORDINAL_SARGAS:
+            for alias in aliases:
+                if re.search(rf"\b{alias}(?:h|o|s|m|a)?\b", folded):
+                    return s_num
+    return None
+
+
 def parse_adhyatma_ramayana_itx(
     raw_itx: str,
     *,
@@ -181,33 +345,165 @@ def parse_adhyatma_ramayana_itx(
     kanda_name: str,
 ) -> list[VerseRecord]:
     """Parse one Adhyatma Ramayana Kanda ITX file into canonical VerseRecords."""
+    body = raw_itx
+    if "\\begin{document}" in body:
+        body = body.split("\\begin{document}", 1)[1]
+    if "\\end{document}" in body:
+        body = body.split("\\end{document}", 1)[0]
+
+    raw_lines = body.splitlines()
     verses: list[VerseRecord] = []
+    seen_by_uid: dict[str, str] = {}
     sarga = 1
+    last_v_num = 0
+    sarga_just_bumped = False
+    saw_colophon_end = False
+    in_hash_block = False
+    in_colophon = False
     buf: list[str] = []
-    verse_end_re = re.compile(r"\|\|\s*(\d+)\s*\|\|")
-    sarga_re = re.compile(r"(?:sarga|chapter|canto)\s*[:\-]?\s*(\d+)", re.IGNORECASE)
 
-    for raw_line in raw_itx.splitlines():
+    verse_end_re = re.compile(
+        r"(?:\|\||॥)\s*(?:([0-9०-९]+)[-.,:])?(?:([0-9०-९]+)[-.,:])?([0-9०-९]+)\s*(?:\|\||॥)"
+    )
+
+    for idx, raw_line in enumerate(raw_lines):
         line = raw_line.strip()
-        if not line or line.startswith(("%", "\\")):
-            m_s = sarga_re.search(line)
-            if m_s:
-                sarga = int(m_s.group(1))
-            continue
-        m_s = sarga_re.search(line)
-        if m_s and "||" not in line and "|" not in line:
-            sarga = int(m_s.group(1))
+        if not line:
+            if in_colophon:
+                in_colophon = False
+                saw_colophon_end = True
             continue
 
-        buf.append(line)
-        m_end = verse_end_re.search(line)
-        if m_end:
-            v_num = int(m_end.group(1))
-            itrans_block = " ".join(buf)
+        # Handle ITX `##...##` raw-Roman / metadata markers & multi-line blocks safely
+        if in_hash_block:
+            if "##" in line:
+                in_hash_block = False
+            continue
+        if line == "##":
+            if any("##" in later for later in raw_lines[idx + 1 :]):
+                in_hash_block = True
+            continue
+        if line.startswith("##"):
+            remainder = re.sub(r"##.*?##", "", line).strip()
+            if line.count("##") >= 2:
+                if not remainder:
+                    inner = line[2:-2].strip() if line.endswith("##") else line
+                    if not _ITX_META_LINE_RE.match(inner) and not _is_adhyatma_colophon(inner):
+                        m_s = _parse_adhyatma_sarga_header(inner)
+                        if m_s is not None:
+                            sarga = m_s
+                            sarga_just_bumped = True
+                            saw_colophon_end = False
+                            buf = []
+                    continue
+                line = remainder
+            else:
+                if any("##" in later for later in raw_lines[idx + 1 :]):
+                    in_hash_block = True
+                continue
+
+        # Skip `%` comments and `\` TeX directives (still honoring `% sarga N` headers)
+        if line.startswith(("%", "\\")):
+            if not _is_adhyatma_colophon(line):
+                m_s = _parse_adhyatma_sarga_header(line)
+                if m_s is not None:
+                    sarga = m_s
+                    sarga_just_bumped = True
+                    saw_colophon_end = False
+                    buf = []
+            continue
+
+        # Skip sanskritdocuments.org key: value metadata headers
+        if _ITX_META_LINE_RE.match(line):
+            continue
+
+        # Strip multi-line or single-line colophons (`iti shrImadadhyAtmarAmAyaNe ...`)
+        if in_colophon:
             buf = []
-            cleaned_itrans = verse_end_re.sub(" ||", itrans_block)
-            dev, iast, slp1 = itrans_to_scripts(cleaned_itrans)
-            uid = f"pur:adhyatma_ramayana:{kanda_num:02d}:{sarga:03d}:{v_num:03d}"
+            if "||" in line or "॥" in line or _is_adhyatma_colophon(line):
+                in_colophon = False
+                saw_colophon_end = True
+            continue
+
+        if _is_adhyatma_colophon(line):
+            buf = []
+            if "||" in line or "॥" in line or re.search(r"samapt|sarg", _fold_header_text(line)):
+                saw_colophon_end = True
+            else:
+                in_colophon = True
+            continue
+
+        # Check explicit numeric or Sanskrit-ordinal sarga headers (not a numbered verse)
+        m_end = verse_end_re.search(line)
+        if m_end is None:
+            core = line.strip(" \t|।॥")
+            has_internal_danda = "|" in core or "।" in core
+            if not has_internal_danda and len(line) <= 120:
+                m_s = _parse_adhyatma_sarga_header(line)
+                if m_s is not None:
+                    sarga = m_s
+                    sarga_just_bumped = True
+                    saw_colophon_end = False
+                    buf = []
+                    continue
+
+        # Strip inline `##...##` comments if present inside a verse line
+        clean_line = re.sub(r"##.*?##", "", line).strip()
+        if not clean_line:
+            continue
+        buf.append(clean_line)
+
+        if m_end is not None:
+            g1, g2, g3 = m_end.group(1), m_end.group(2), m_end.group(3)
+            v_num = int(g3.translate(_DEV_DIGITS))
+            explicit_sarga: int | None = None
+            if g1 is not None and g2 is not None:
+                explicit_sarga = int(g2.translate(_DEV_DIGITS))
+            elif g1 is not None:
+                explicit_sarga = int(g1.translate(_DEV_DIGITS))
+
+            if explicit_sarga is not None:
+                sarga = explicit_sarga
+            elif (
+                v_num == 1
+                and not sarga_just_bumped
+                and ((saw_colophon_end and last_v_num >= 1) or last_v_num >= 3)
+            ):
+                sarga += 1
+
+            raw_block = " ".join(buf)
+            buf = []
+            cleaned_block = verse_end_re.sub(" ||", raw_block)
+            if _has_devanagari_letters(cleaned_block):
+                dev = normalize_nfc(cleaned_block)
+                iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
+                slp1 = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.SLP1))
+            else:
+                dev, iast, slp1 = itrans_to_scripts(cleaned_block)
+
+            segs = split_danda_segments(iast)
+            last_v_num = v_num
+            sarga_just_bumped = False
+            saw_colophon_end = False
+            if not segs:
+                continue
+
+            base_uid = f"pur:adhyatma_ramayana:{kanda_num:02d}:{sarga:03d}:{v_num:03d}"
+            uid = base_uid
+            if uid in seen_by_uid:
+                if seen_by_uid[uid] == iast:
+                    continue
+                suffix = 2
+                while f"{base_uid}_{suffix}" in seen_by_uid:
+                    if seen_by_uid[f"{base_uid}_{suffix}"] == iast:
+                        uid = ""
+                        break
+                    suffix += 1
+                if not uid:
+                    continue
+                uid = f"{base_uid}_{suffix}"
+
+            seen_by_uid[uid] = iast
             verses.append(
                 VerseRecord(
                     uid=uid,
@@ -219,7 +515,7 @@ def parse_adhyatma_ramayana_itx(
                     raw_devanagari=dev,
                     raw_iast=iast,
                     raw_slp1=slp1,
-                    segments=split_danda_segments(iast),
+                    segments=segs,
                     episode_id=f"adhyatma-{kanda_num:02d}-{sarga:02d}",
                     canon_layer="purana_ramayana",
                     sampradaya="advaita_ramayana",
@@ -232,7 +528,7 @@ def parse_baij_nath_translations(raw_text: str) -> dict[tuple[int, int], str]:
     """Parse Lala Baij Nath (1913) scanned English text into `(sarga, verse_num) -> text`."""
     out: dict[tuple[int, int], str] = {}
     sarga = 1
-    sarga_re = re.compile(r"(?:CANTO|CHAPTER|SARGA)\s+(\d+|[IVXLCDM]+)", re.IGNORECASE)
+    sarga_re = re.compile(r"^(?:CANTO|CHAPTER|SARGA)\s+(\d+|[IVXLCDM]+)\b", re.IGNORECASE)
     verse_re = re.compile(r"^(\d+)(?:[-–](\d+))?[.)]\s+(.+)$")
 
     def _roman_or_int(tok: str) -> int:
@@ -363,6 +659,10 @@ def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
         text = pre.get_text("\n") if pre else soup.get_text("\n")
     else:
         text = raw_text
+        if "\\begin{document}" in text:
+            text = text.split("\\begin{document}", 1)[1]
+        if "\\end{document}" in text:
+            text = text.split("\\end{document}", 1)[0]
     verse_end_re = re.compile(r"(?:\|\||॥)\s*([0-9०-९]+)?\s*(?:\|\||॥)?")
     nakha_re = re.compile(r"nakha\s*stuti|pAntvasmAn", re.IGNORECASE)
 
@@ -371,7 +671,7 @@ def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
     in_nakha = False
     for raw_line in text.splitlines():
         ln = raw_line.strip()
-        if not ln or ln.startswith(("%", "\\")):
+        if not ln or ln.startswith(("%", "\\", "#")) or _ITX_META_LINE_RE.match(ln):
             continue
         if nakha_re.search(ln):
             in_nakha = True
@@ -635,9 +935,13 @@ if __name__ == "__main__":
             bori_by_s[int(v.sarga)].append(v)
         south_by_s: dict[int, list[VerseRecord]] = {}
         for s in range(1, 69):
-            fp = raw_dir / "valmiki_net" / f"sundara_{s}_frame.htm"
+            fp = raw_dir / "valmiki_net" / f"sundarasans{s}.htm"
+            if not fp.exists():
+                fp = raw_dir / "valmiki_net" / f"sundara_{s}_frame.htm"
             if fp.exists():
-                south_by_s[s] = parse_valmiki_net_sarga_html(fp.read_text(encoding="utf-8", errors="ignore"), s)
+                parsed_s = parse_valmiki_net_sarga_html(fp.read_text(encoding="utf-8", errors="ignore"), s)
+                if parsed_s:
+                    south_by_s[s] = parsed_s
         if south_by_s:
             sk, rates = merge_aligned_sundara_kanda(bori_by_s, south_by_s)
             low = {s: r for s, r in rates.items() if r < 0.80}
@@ -652,6 +956,8 @@ if __name__ == "__main__":
         all_verses.extend(parse_hanuman_chalisa_itx(hc_path.read_text(encoding="utf-8", errors="ignore")))
 
     vs_path = raw_dir / "vayu_stuti.html"
+    if not vs_path.exists():
+        vs_path = raw_dir / "vayu_stuti.itx"
     if vs_path.exists():
         all_verses.extend(parse_vayu_stuti_text(vs_path.read_text(encoding="utf-8", errors="ignore")))
 
@@ -660,3 +966,40 @@ if __name__ == "__main__":
         for v in all_verses:
             f.write(v.model_dump_json() + "\n")
     print(f"Parsed {len(all_verses)} verses -> {out_path}")
+
+    adhyatma_dir = raw_dir / "adhyatma_ramayana"
+    if adhyatma_dir.is_dir():
+        resolved_itx: list[tuple[int, str, Path]] = []
+        for itx_path in sorted(adhyatma_dir.glob("*.itx")):
+            resolved = resolve_adhyatma_kanda(itx_path.name)
+            if resolved is None:
+                print(f"WARNING: Unresolved Adhyatma Ramayana file skipped: {itx_path.name}")
+                continue
+            resolved_itx.append((resolved[0], resolved[1], itx_path))
+        resolved_itx.sort(key=lambda item: (item[0], item[2].name))
+
+        adhyatma_verses: list[VerseRecord] = []
+        for k_num, k_name, itx_path in resolved_itx:
+            k_verses = parse_adhyatma_ramayana_itx(
+                itx_path.read_text(encoding="utf-8", errors="ignore"),
+                kanda_num=k_num,
+                kanda_name=k_name,
+            )
+            tr_path = find_adhyatma_translation_file(itx_path, k_num, adhyatma_dir)
+            if tr_path is not None:
+                en_map = parse_baij_nath_translations(tr_path.read_text(encoding="utf-8", errors="ignore"))
+                cov = attach_adhyatma_translations(k_verses, en_map, min_coverage=0.0)
+                print(f"Adhyatma Ramayana {k_name}: {len(k_verses)} verses (EN coverage {cov:.1%})")
+                if cov < 0.95:
+                    print(f"WARNING: Adhyatma Ramayana {k_name} translation coverage {cov:.1%} < 95%")
+            else:
+                print(f"Adhyatma Ramayana {k_name}: {len(k_verses)} verses (Sanskrit-only)")
+            adhyatma_verses.extend(k_verses)
+
+        if adhyatma_verses:
+            adh_out = out_dir / "adhyatma_ramayana.jsonl"
+            with adh_out.open("w", encoding="utf-8") as f:
+                for v in adhyatma_verses:
+                    f.write(v.model_dump_json() + "\n")
+            print(f"Parsed {len(adhyatma_verses)} Adhyatma Ramayana verses -> {adh_out}")
+

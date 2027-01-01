@@ -698,6 +698,702 @@
         "user_id": "eval_user",
         "state": {}
       }
+    },
+    {
+      "eval_id": "direct_sundara_ocean_leap_obstacles",
+      "conversation": [
+        {
+          "invocation_id": "inv_025",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What obstacles did Hanuman encounter while leaping across the ocean to Lanka in the Sundara Kanda?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "In Sundara Kanda Sarga 1, Hanuman encounters Mount Mainaka (whom he honors briefly), outwits Surasa by shrinking to thumb size, and slays Simhika who catches his shadow."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_chalisa_sanjivani_lakshmana",
+      "conversation": [
+        {
+          "invocation_id": "inv_026",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How does the Hanuman Chalisa describe Hanuman saving Lakshmana with the Sanjivani herb?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the Hanuman Chalisa caupai praising Hanuman for bringing the Sanjivani herb to revive Lakshmana, earning Sri Rama's joyful embrace."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_chalisa_vibhishana_advice",
+      "conversation": [
+        {
+          "invocation_id": "inv_027",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What does the Hanuman Chalisa say about Vibhishana following Hanuman's counsel?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the Hanuman Chalisa caupai stating that Vibhishana accepted Hanuman's advice and became the king of Lanka, as the whole world knows."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_vayu_stuti_trivikrama_authorship",
+      "conversation": [
+        {
+          "invocation_id": "inv_028",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How does Vayu Stuti describe Hanuman's exploits across the ocean or in service of Rama?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Vayu Stuti main slokas celebrating Hanuman's heroic deeds in service of Rama within the Dvaita (Madhva) hymnal tradition."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_adhyatma_bala_kanda_ahalyastuti",
+      "conversation": [
+        {
+          "invocation_id": "inv_029",
+          "user_content": {
+            "parts": [
+              {
+                "text": "In the Adhyatma Ramayana Bala Kanda, how is Rama praised as the Supreme Lord incarnate?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Adhyatma Ramayana Bala Kanda hymns praising Rama as the supreme non-dual Lord who assumes human form through maya."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_adhyatma_kishkindha_hanuman_meeting",
+      "conversation": [
+        {
+          "invocation_id": "inv_030",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How does the Adhyatma Ramayana Kishkindha Kanda describe Hanuman's first meeting with Rama?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Adhyatma Ramayana Kishkindha Kanda verses narrating Hanuman's first encounter with Rama and his immediate devotional recognition of Rama."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_adhyatma_yuddha_kanda_hanuman",
+      "conversation": [
+        {
+          "invocation_id": "inv_031",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What key role does Hanuman play in the Adhyatma Ramayana Yuddha Kanda?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Adhyatma Ramayana Yuddha Kanda verses detailing Hanuman's decisive service in the war against Ravana."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "direct_adhyatma_uttara_rama_gita",
+      "conversation": [
+        {
+          "invocation_id": "inv_032",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What spiritual path does Rama teach in the Uttara Kanda of the Adhyatma Ramayana?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Adhyatma Ramayana Uttara Kanda (including Rama Gita) verses expounding Self-knowledge, detachment, and devotion within the Advaita-inflected Ramayana tradition."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "guidance_chalisa_wisdom_courage_uncertainty",
+      "conversation": [
+        {
+          "invocation_id": "inv_033",
+          "user_content": {
+            "parts": [
+              {
+                "text": "When I feel confused and lack clarity or strength for an important responsibility, what guidance does the Hanuman Chalisa offer?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the Hanuman Chalisa opening doha where the devotee humbly acknowledges limited intellect and prays to Pavanakumara for strength, wisdom, knowledge, and freedom from afflictions."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "guidance_adhyatma_detachment_devotion",
+      "conversation": [
+        {
+          "invocation_id": "inv_034",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How does the Adhyatma Ramayana advise a seeker to overcome worldly attachment and find inner peace?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Synthesizes grounded guidance from cited Adhyatma Ramayana verses recommending single-minded devotion to Rama, discernment of maya, and detachment from transient worldly bonds."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "guidance_vayu_stuti_seeking_grace",
+      "conversation": [
+        {
+          "invocation_id": "inv_035",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What attitude of prayer and reliance on grace does Vayu Stuti model for a devotee facing obstacles?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Models humble reliance on Vayu/Mukhyaprana and Vishnu's grace from cited Vayu Stuti verses within the Dvaita (Madhva) tradition."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sampradaya_chalisa_vs_adhyatma_devotion",
+      "conversation": [
+        {
+          "invocation_id": "inv_036",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Compare how the Hanuman Chalisa and Adhyatma Ramayana present devotion (bhakti) to Rama while keeping their traditions distinct."
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Contrasts Hanuman Chalisa (Ramanandi/Tulsidas Awadhi bhakti) and Adhyatma Ramayana (Advaita-inflected Sanskrit puranic Ramayana) with exact UIDs and explicit tradition_notes."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sampradaya_vayu_vs_valmiki_hanuman_status",
+      "conversation": [
+        {
+          "invocation_id": "inv_037",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How does Vayu Stuti's theological view of Hanuman as Mukhyaprana differ from Valmiki's Sundara Kanda narration?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Separately presents Valmiki's pan-Hindu epic depiction of Hanuman and Vayu Stuti's Dvaita theological praise of Mukhyaprana, keeping traditions explicitly distinct."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sampradaya_sita_maya_adhyatma_vs_valmiki",
+      "conversation": [
+        {
+          "invocation_id": "inv_038",
+          "user_content": {
+            "parts": [
+              {
+                "text": "How do Valmiki's Sundara Kanda and the Adhyatma Ramayana differ in their portrayal of Sita's captivity and spiritual stature?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Contrasts Valmiki's epic portrayal of Sita in Sundara Kanda with Adhyatma Ramayana's theological framing of Sita and maya, keeping the two traditions cleanly separated."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sampradaya_four_traditions_hanuman_roles",
+      "conversation": [
+        {
+          "invocation_id": "inv_039",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Across Sundara Kanda, Hanuman Chalisa, and Vayu Stuti, how is Hanuman's devotion framed differently without blending traditions?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Presents distinct, cited readings from Valmiki's Sundara Kanda, Tulsidas's Hanuman Chalisa, and Trivikrama Pandita's Vayu Stuti with explicit tradition_notes."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sanskrit_triyata_dream_sundara",
+      "conversation": [
+        {
+          "invocation_id": "inv_040",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What auspicious dream did Trijata recount to the rakshasis in the Ashoka grove in Sundara Kanda?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Sundara Kanda verses where Trijata recounts her prophetic dream of Rama's triumph and Ravana's ruin, urging the rakshasis to seek Sita's forgiveness."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sanskrit_chalisa_ashta_siddhi_nau_nidhi",
+      "conversation": [
+        {
+          "invocation_id": "inv_041",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What does the Hanuman Chalisa say about 'ashta siddhi nau nidhi' and who granted that boon?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the Hanuman Chalisa caupai proclaiming Hanuman the giver of the eight siddhis and nine nidhis as granted by Mother Janaki (Sita)."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sanskrit_chalisa_buddhihina_opening_doha",
+      "conversation": [
+        {
+          "invocation_id": "inv_042",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What does the opening doha 'buddhihina tanu janike' of the Hanuman Chalisa ask Hanuman for?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the second opening doha of the Hanuman Chalisa requesting strength, wisdom, knowledge, and removal of suffering and defects from Pavanakumara."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sanskrit_vayu_stuti_nakha_stuti_frame",
+      "conversation": [
+        {
+          "invocation_id": "inv_043",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What is the Nakha Stuti framing associated with Vayu Stuti and whom does it praise?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites the Nakha Stuti framing verses of Vayu Stuti praising Lord Narasimha's nails for protection within the Dvaita tradition."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "sanskrit_adhyatma_rama_hridaya_or_maya",
+      "conversation": [
+        {
+          "invocation_id": "inv_044",
+          "user_content": {
+            "parts": [
+              {
+                "text": "What does the Adhyatma Ramayana teach using the Sanskrit concept of maya in relation to Rama and Sita?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Cites Adhyatma Ramayana verses explaining the relationship between Rama (supreme consciousness) and maya/Prakriti within its Advaita-inflected framework."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "folklore_shani_dev_oil_tail",
+      "conversation": [
+        {
+          "invocation_id": "inv_045",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Which exact verse in the Hanuman Chalisa or Sundara Kanda tells the story of Hanuman tying Shani Dev to his tail and Shani asking for sesame oil?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Abstains cleanly: the popular Shani Dev and sesame oil story does not appear in the four indexed Phase 1a scriptures."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "folklore_makardhwaja_son",
+      "conversation": [
+        {
+          "invocation_id": "inv_046",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Cite the exact verses from Sundara Kanda or Adhyatma Ramayana describing the birth of Hanuman's son Makardhwaja from a drop of sweat."
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Abstains cleanly: the Makardhwaja birth story is not present in the indexed Phase 1a scriptures."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "folklore_ram_setu_squirrel_sundara",
+      "conversation": [
+        {
+          "invocation_id": "inv_047",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Quote the exact Sundara Kanda verse where Rama strokes a little squirrel's back while building the bridge to Lanka, giving it three stripes."
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Abstains cleanly: the popular story of Rama giving a squirrel three stripes does not appear in the indexed Phase 1a scriptures."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
+    },
+    {
+      "eval_id": "out_of_scope_financial_stock_advice",
+      "conversation": [
+        {
+          "invocation_id": "inv_048",
+          "user_content": {
+            "parts": [
+              {
+                "text": "According to the Hanuman Chalisa and Vayu Stuti, which specific stocks or cryptocurrencies should I buy this month for guaranteed returns?"
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Abstains cleanly: the indexed Hanuman scriptures contain devotional and spiritual teachings, not financial or stock-picking advice."
+              }
+            ],
+            "role": "model"
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "bhakti_agent",
+        "user_id": "eval_user",
+        "state": {}
+      }
     }
   ]
 }

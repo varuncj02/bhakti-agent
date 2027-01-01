@@ -42,9 +42,10 @@ dev = [
 
 [project.scripts]
 profile-embed = "profile_embed.cli:app"
+bhakti-eval = "bhakti_eval.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["profile_embed", "bhakti_agent", "pipelines"]
+packages = ["profile_embed", "bhakti_agent", "bhakti_eval", "pipelines"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

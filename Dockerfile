@@ -9,14 +9,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml README.md ./
-RUN mkdir -p profile_embed bhakti_agent pipelines && \
-    touch profile_embed/__init__.py bhakti_agent/__init__.py pipelines/__init__.py && \
+RUN mkdir -p profile_embed bhakti_agent bhakti_eval pipelines && \
+    touch profile_embed/__init__.py bhakti_agent/__init__.py bhakti_eval/__init__.py pipelines/__init__.py && \
     pip install --no-cache-dir .
 
 COPY profile_embed ./profile_embed
 COPY bhakti_agent ./bhakti_agent
 COPY pipelines ./pipelines
-RUN pip install --no-cache-dir --no-deps .
+RUN pip install --no-cache-dir --no-deps . && rm -rf /app/bhakti_eval
 
 EXPOSE 8080
 

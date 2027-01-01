@@ -76,11 +76,18 @@ flowchart LR
     GATE -->|ABSTAIN| PRUNE["prune_or_abstain<br/>Safe refusal / pruned claims"]
 ```
 
-## 4. Storage & Schema Boundaries
+## 4. Standalone Eval-Driven Development Subsystem (`bhakti_eval/` + `evals/`)
+
+`bhakti_eval/` is strictly decoupled from the online ADK runtime (`bhakti_agent/`):
+- **One-Way Wire Boundary:** `bhakti_eval/` never imports `bhakti_agent`, `google.adk`, or `scripts`. It observes live or recorded ADK `/run` JSON event streams through `bhakti_eval/contracts.py` (`ObservedVerse`, `ObservedClaim`, `ObservedAnswer`, `AgentRunTrace`), and shares only pure-stdlib `profile_embed/verbatim.py` with `bhakti_agent/citation_gate.py`.
+- **Zero Eval Code in Serving Container:** `Dockerfile` never ships `bhakti_eval/` source code, keeping Cloud Run `bhakti-agent` minimal (`<= 512Mi` RAM).
+- **48-Case Golden Benchset (`evals/golden_v1.jsonl` ↔ `evals/hanuman_golden.evalset.json`):** 15 `sundara_only` + 33 `full_phase1a` cases across 5 categories (`direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`), evaluated across deterministic checks, ADK graph trajectories, and optional Gemini 3 Flash LLM-as-a-Judge rubrics via `bhakti-eval` / `gcp_ops.yml`.
+
+## 5. Storage & Schema Boundaries
 
 | Store | What Lives There | Source of Truth For |
 |---|---|---|
-| **GCS (`gs://bhakti-agent-prod-bhakti-data`)** | `01_raw/`, `02_parsed_jsonl/`, `03_enriched_jsonl/`, `runs/p1a/` (`corpus.jsonl`, `bank.json`, `samples/`, `batch_jobs/`, `annotations.jsonl`, `posteriors.jsonl`, `reliability.md`, `cost_ledger.jsonl`) | Pipeline artifacts, resumable checkpoints, evaluation reports |
+| **GCS (`gs://bhakti-agent-prod-bhakti-data`)** | `01_raw/`, `02_parsed_jsonl/`, `03_enriched_jsonl/`, `runs/p1a/` (`corpus.jsonl`, `bank.json`, `samples/`, `batch_jobs/`, `annotations.jsonl`, `posteriors.jsonl`, `reliability.md`, `cost_ledger.jsonl`), `eval_runs/<run_id>/` (`summary.json`, `cases.jsonl`, `report.md`, `latest_baseline.json`) | Pipeline artifacts, resumable checkpoints, persistent eval bundles & baselines |
 | **Neon Serverless Postgres (`verses` table)** | Canonical deduplicated verses keyed by `uid` with `alt_uids`, Devanagari/IAST/SLP1, `segments`, `lemmas`, `translations`, `episode_id`, `sampradaya` | Verbatim verse hydration and citation verification |
-| **Qdrant Cloud (`bhakti_verses_v1`)** | Named sparse vectors (`profile` using permanent option IDs + `bm25`) and filterable metadata (`scripture`, `sampradaya`, `canon_layer`) | Online hybrid retrieval (sparse dot-product + BM25) |
+| **Qdrant Cloud (`bhakti_verses_v1`)** | Named sparse vectors (`profile` using permanent option IDs + 4-layer folded `bm25`) and filterable metadata (`scripture`, `sampradaya`, `canon_layer`) | Online hybrid retrieval (sparse dot-product + BM25, `BHAKTI_RRF_TOP_N=12`) |
 | **GCP Secret Manager** | `google-api-key`, `bhakti-db-url`, `qdrant-url`, `qdrant-api-key` | All runtime credentials |

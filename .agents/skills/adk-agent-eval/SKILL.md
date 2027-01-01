@@ -14,31 +14,32 @@ description: >-
 Always run lint and the full offline test suite before committing:
 
 ```bash
-.venv/bin/ruff check profile_embed bhakti_agent pipelines tests scripts
+.venv/bin/ruff check profile_embed bhakti_agent bhakti_eval pipelines tests scripts
 .venv/bin/pytest -v
 ```
 
-Confirm specifically that `tests/test_adk_workflow.py` passes:
+Confirm specifically that `tests/test_adk_workflow.py`, `tests/test_eval_runner.py`, and `tests/test_architecture_boundaries.py` pass:
 - `test_adk2_workflow_and_app_construct_cleanly` (verifies `Workflow`, `JoinNode`, `ContextCacheConfig`, and edges).
 - `test_citation_gate_uid_verbatim_sanskrit_sampradaya_and_nli` (verifies UID validation, verbatim Devanagari/IAST guard, sampradāya separation, and Flash-Lite NLI routing).
 - `test_indexed_only_profile_agents_and_thought_traces` (verifies unlabeled Pass-2 dims are excluded, `include_thoughts=True` is set, and `exemplary_guidance` + NLI verdicts work).
-- `test_golden_evalset_is_valid_json` (verifies `evals/hanuman_golden.evalset.json`).
+- `test_golden_dataset_v1_integrity_and_adk_sync` (verifies 48-case `evals/golden_v1.jsonl` ↔ `evals/hanuman_golden.evalset.json` parity).
+- `tests/test_architecture_boundaries.py` (enforces zero imports between `bhakti_agent/` and `bhakti_eval/`).
 
-## 2. First-Class Eval-Driven Development (`evals/golden_v1.jsonl` + `bhakti_agent/evals.py`)
+## 2. First-Class Eval-Driven Development (`evals/golden_v1.jsonl` + `bhakti_eval/`)
 
-Golden cases live in `evals/golden_v1.jsonl` (24 cases across `direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`, tagged `sundara_only` vs `full_phase1a`). Whenever editing `golden_v1.jsonl`, sync ADK's native `.evalset.json`:
+Golden cases live in `evals/golden_v1.jsonl` (48 cases across `direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`, tagged `sundara_only` (15) vs `full_phase1a` (33)). Whenever editing `golden_v1.jsonl`, sync ADK's native `.evalset.json`:
 
 ```bash
-PYTHONPATH=. .venv/bin/python scripts/run_eval.py --sync-adk-evalset
+.venv/bin/bhakti-eval --sync-adk-evalset
 ```
 
 Run the live 4-layer evaluation suite (Deterministic + ADK Graph Trajectory + optional Gemini 3 Flash LLM-as-a-Judge + persistent GCS store `gs://<PROJECT>-bhakti-data/eval_runs/`):
 
 ```bash
-# Pre-Milestone-2 baseline (13 sundara_only cases, deterministic + trajectory, ~$0.13 agent cost)
-gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=sundara_only -f eval_judge=false -f promote_baseline=true
+# Sundara Kanda subset (15 sundara_only cases, deterministic + trajectory, ~$0.15 agent cost)
+gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=sundara_only -f eval_judge=false
 
-# Full 24-case post-Milestone-2 eval with LLM-as-a-Judge (~$0.30 total)
+# Full 48-case post-Milestone-2 eval (~$0.50-$0.60 with judge)
 gh workflow run gcp_ops.yml -f action=run-eval -f eval_scope=all -f eval_judge=true
 ```
 

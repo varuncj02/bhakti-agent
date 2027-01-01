@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -380,16 +383,115 @@ def ensure_qdrant_collection(client: Any, collection_name: str = "bhakti_verses_
                 pass
 
 
-def build_bm25_sparse(text: str, vocab_size: int = 2**20) -> tuple[list[int], list[float]]:
-    """Lightweight deterministic hashed term-frequency sparse vector for Qdrant IDF BM25."""
-    import hashlib
-    import re
+_IAST_TRAILING_MODIFIERS: tuple[str, ...] = ("ḥ", "ṃ", "ṁ")
+# Ordered longest-first so multi-character endings are matched cleanly.
+_SANSKRIT_CASE_SUFFIXES: tuple[str, ...] = (
+    "ānām",
+    "ānāṃ",
+    "yāḥ",
+    "yāṃ",
+    "yām",
+    "sya",
+    "ena",
+    "eṇa",
+    "āya",
+    "eṣu",
+)
 
-    tokens = re.findall(r"[^\W_]+", text.lower(), flags=re.UNICODE)
+
+def _strip_diacritics(text: str) -> str:
+    """Remove Unicode combining diacritical marks via NFD decomposition."""
+    return "".join(ch for ch in unicodedata.normalize("NFD", text) if unicodedata.category(ch) != "Mn")
+
+
+def _phonetic_canonical(raw_form: str) -> str:
+    """Compute a deterministic Indic phonetic canonical form (without namespace prefix)."""
+    s = raw_form.replace("ṛ", "ri").replace("ṝ", "ri")
+    s = _strip_diacritics(s)
+    s = (
+        s.replace("aa", "a")
+        .replace("ee", "i")
+        .replace("ii", "i")
+        .replace("oo", "u")
+        .replace("uu", "u")
+    )
+    s = (
+        s.replace("sh", "s")
+        .replace("chh", "c")
+        .replace("ch", "c")
+        .replace("th", "t")
+        .replace("w", "v")
+    )
+    # Normalize anusvara `m` before velar/palatal/dental stops (e.g. saṃkaṭa -> sankata)
+    s = re.sub(r"m(?=[kgcjtd])", "n", s)
+    if len(s) >= 5 and s[-1] in ("h", "m"):
+        s = s[:-1]
+    return s
+
+
+def tokenize_bm25_terms(text: str) -> list[tuple[str, float]]:
+    """Tokenize text into 4-layer weighted BM25 terms for cross-script Sanskrit/IAST/ASCII recall.
+
+    For each NFC-normalized, lowercased Unicode word token, emits deduplicated `(term, weight)`
+    pairs (keeping the maximum weight when multiple layers produce the same term):
+      1. Exact raw NFC lowercased token (`weight=1.0`) — exact IAST precision & index compat.
+      2. ASCII diacritic-folded token via NFD combining-mark removal (`weight=1.0`).
+      3. IAST visarga/anusvāra-stripped & guarded Sanskrit nominal case-stem fold (`weight=0.75`).
+      4. `"ph:"`-namespaced Indic phonetic canonical token (`weight=0.5`), emitted for the token
+         and any distinct Layer-3 stripped/stemmed forms.
+    """
+    normalized = unicodedata.normalize("NFC", text).lower()
+    raw_tokens = re.findall(r"[^\W_]+", normalized, flags=re.UNICODE)
+    emitted: list[tuple[str, float]] = []
+
+    for tok in raw_tokens:
+        per_token: dict[str, float] = {}
+
+        def _add(term: str, weight: float, bucket: dict[str, float] = per_token) -> None:
+            if term and weight > bucket.get(term, 0.0):
+                bucket[term] = weight
+
+        # Layer 1: Exact raw NFC lowercased token
+        _add(tok, 1.0)
+
+        # Layer 2: ASCII diacritic-folded token
+        ascii_tok = _strip_diacritics(tok)
+        _add(ascii_tok, 1.0)
+
+        # Layer 3: IAST visarga/anusvāra stripping + guarded Sanskrit nominal case-stem fold
+        layer3_raw_forms: list[str] = []
+        if tok.endswith(_IAST_TRAILING_MODIFIERS) and len(tok) - 1 >= 3:
+            stripped_raw = tok[:-1]
+            layer3_raw_forms.append(stripped_raw)
+            _add(_strip_diacritics(stripped_raw), 0.75)
+
+        has_diacritic = ascii_tok != tok
+        if has_diacritic or len(tok) >= 6:
+            for suffix in _SANSKRIT_CASE_SUFFIXES:
+                if tok.endswith(suffix):
+                    stem_raw = tok[: -len(suffix)]
+                    if len(stem_raw) >= 4:
+                        layer3_raw_forms.append(stem_raw)
+                        _add(_strip_diacritics(stem_raw), 0.75)
+                    break
+
+        # Layer 4: "ph:"-namespaced Indic phonetic canonical form
+        for raw_form in (tok, *layer3_raw_forms):
+            phon = _phonetic_canonical(raw_form)
+            if phon:
+                _add(f"ph:{phon}", 0.5)
+
+        emitted.extend(per_token.items())
+
+    return emitted
+
+
+def build_bm25_sparse(text: str, vocab_size: int = 2**20) -> tuple[list[int], list[float]]:
+    """Lightweight deterministic hashed weighted-TF sparse vector for Qdrant IDF BM25."""
     tf: dict[int, float] = defaultdict(float)
-    for tok in tokens:
-        h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).hexdigest(), 16) % vocab_size
-        tf[h] += 1.0
+    for term, weight in tokenize_bm25_terms(text):
+        h = int(hashlib.blake2b(term.encode("utf-8"), digest_size=4).hexdigest(), 16) % vocab_size
+        tf[h] += weight
     items = sorted(tf.items())
     return [i for i, _ in items], [v for _, v in items]
 
@@ -541,7 +643,7 @@ def weighted_rrf_fuse(
     channel_weights: dict[str, float] | None = None,
     *,
     k: int = 60,
-    top_n: int = 8,
+    top_n: int = 12,
 ) -> list[RetrievalHit]:
     """Deterministic weighted Reciprocal Rank Fusion over channel hits."""
     weights = channel_weights or {"profile": 1.0, "bm25": 1.0}

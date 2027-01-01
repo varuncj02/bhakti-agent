@@ -38,27 +38,29 @@ Before making non-trivial changes, consult:
 
 | Path | Role | Scoped Rules |
 |---|---|---|
-| `profile_embed/` | Seed bank v0, schemas, Gemini Batch client & cost ledger, Dawid–Skene calibration, sparse retrieval & weight learning, boosting, 26-step Typer CLI (`profile-embed`) | [`profile_embed/AGENTS.md`](profile_embed/AGENTS.md) |
-| `bhakti_agent/` | Google ADK 2.0 `Workflow` (`root_agent` + `app`), indexed-only cached target profilers, Qdrant+Neon retrieval/fusion nodes, Gemini 3.1 Pro answerer (`direct` / `exemplary_guidance` / `abstained`), deterministic + Flash-Lite NLI `citation_gate` | [`bhakti_agent/AGENTS.md`](bhakti_agent/AGENTS.md) |
-| `pipelines/` | Phase 1a downloads, BORI/Southern Sundara Kāṇḍa aligner, Awadhi/Sanskrit parsers, optional ByT5 GPU morph enricher, batched Postgres loader | [`pipelines/AGENTS.md`](pipelines/AGENTS.md) |
-| `.github/workflows/` & `scripts/` | Automated CI (`ci.yml`), keyless OIDC GCP Ops & Deploy (`gcp_ops.yml`), and zero-dep live ADK trace probe (`scripts/live_agent_probe.py`) | — |
+| `profile_embed/` | Seed bank v0, schemas, shared `verbatim.py` Sanskrit guard, Gemini Batch client & cost ledger, Dawid–Skene calibration, 4-layer BM25/profile sparse retrieval & weight learning, boosting, Typer CLI (`profile-embed` incl. `sync-corpus` & incremental `sample`) | [`profile_embed/AGENTS.md`](profile_embed/AGENTS.md) |
+| `bhakti_agent/` | Online Google ADK 2.0 `Workflow` (`root_agent` + `app`, lazy `__init__`), indexed-only cached target profilers, Qdrant+Neon retrieval/fusion nodes (`top_n=12`), Gemini 3.1 Pro answerer (`direct` / `exemplary_guidance` / `abstained`), deterministic + Flash-Lite NLI `citation_gate` — **NEVER imports `bhakti_eval`** | [`bhakti_agent/AGENTS.md`](bhakti_agent/AGENTS.md) |
+| `bhakti_eval/` | Standalone Eval-Driven Development package (`bhakti-eval` CLI): ADK wire contracts, deterministic & trajectory checks, Gemini 3 Flash LLM-as-a-Judge autorater, GCS bundle persistence & baseline diffing — **NEVER imports `bhakti_agent` or `google.adk`** | [`bhakti_eval/AGENTS.md`](bhakti_eval/AGENTS.md) |
+| `pipelines/` | Phase 1a downloads, BORI/Southern Sundara Kāṇḍa aligner, 7-kāṇḍa *Adhyātma Rāmāyaṇa* / *Hanumān Cālīsā* / *Vāyu Stuti* parsers, optional ByT5 GPU morph enricher, batched Postgres loader | [`pipelines/AGENTS.md`](pipelines/AGENTS.md) |
+| `.github/workflows/` & `scripts/` | Automated CI (`ci.yml`), keyless OIDC GCP Ops & Deploy (`gcp_ops.yml`), zero-dep live ADK trace probe (`scripts/live_agent_probe.py`), thin `scripts/run_eval.py` wrapper | — |
 | `infra/` & `cloudbuild*.yaml` | GCP bootstrap & keyless OIDC WIF setup (`setup_cloud.sh`, `setup_github_wif.sh`) and targeted Cloud Build pipelines (`cloudbuild.agent.yaml`, `cloudbuild.pipeline.yaml`, `cloudbuild.yaml`, `cloudbuild.gpu.yaml`) | — |
-| `evals/` | Canonical 24-case golden dataset (`golden_v1.jsonl`), synced ADK evalset (`hanuman_golden.evalset.json`), and judge thresholds (`test_config.json`) | — |
-| `tests/` | Unit & end-to-end offline tests (no network/API calls required) | — |
+| `evals/` | Canonical 48-case golden benchset (`golden_v1.jsonl`: 15 `sundara_only` + 33 `full_phase1a`), synced ADK evalset (`hanuman_golden.evalset.json`), and judge thresholds (`test_config.json`) | — |
+| `tests/` & `tests_e2e/` | Offline unit, workflow, parser, batch, eval, and architecture-boundary tests (`tests/`) + requirement-driven opaque-box E2E suite (`tests_e2e/`) | — |
 
 ## Verification & Deploy Contract
 
 Always run both lint and tests before committing or pushing:
 
 ```bash
-.venv/bin/ruff check profile_embed bhakti_agent pipelines tests scripts
+.venv/bin/ruff check profile_embed bhakti_agent bhakti_eval pipelines tests scripts
 .venv/bin/pytest -v
 ```
 
 ### Live Cloud Endpoints & Keyless OIDC Ops (Zero Laptop / Zero Static Keys)
-- **Live Cloud Run ADK Service:** `bhakti-agent` (`us-central1`, private authenticated IAM, `min-instances=0`, `512Mi`).
+- **Live Cloud Run ADK Service:** `bhakti-agent` (`us-central1`, private authenticated IAM, `min-instances=0`, `512Mi`, ships zero `bhakti_eval` code).
 - **Live Cloud Run Pipeline Job:** `bhakti-pipeline` (`us-central1`, `2 vCPU`, `4 GiB`, GCS FUSE `/mnt/data`).
 - **Persistent Eval Run Store:** `gs://<PROJECT>-bhakti-data/eval_runs/<run_id>/{summary.json,cases.jsonl,report.md}` + `latest_baseline.json`.
+- **Milestone 2 Ingestion Runbook:** [`docs/milestone2_runbook.md`](docs/milestone2_runbook.md).
 - **Keyless GitHub Actions Bridge (`.github/workflows/gcp_ops.yml`):**
   - **Agent-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-agent`
   - **Pipeline-only deploy:** `gh workflow run gcp_ops.yml -f action=deploy-pipeline`

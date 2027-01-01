@@ -26,7 +26,20 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — First-Class Eval-Driven Development (EDD) System & 24-Case Golden Suite
+### Unreleased — BM25 Sanskrit/ASCII Folding, Milestone 2 Incremental Pipeline, Clean `bhakti_eval/` Separation & 48-Case Golden Benchset
+- **BM25 4-Layer Sanskrit/ASCII/Phonetic Folding & `top_n=12`:** Added shared `tokenize_bm25_terms()` (`profile_embed/retrieval.py` + `profile_embed/synth.py`) indexing raw Unicode tokens, NFD ASCII-folded tokens, visarga/anusvāra/case-stem folds, and `"ph:"` phonetic folds so ASCII queries (`anirveda`, `chudamani`, `lanka`) match diacritic/inflected IAST (`anirvedaḥ`, `cūḍāmaṇiṃ`, `laṅkā`); raised `BHAKTI_RRF_TOP_N` default `8 → 12`.
+- **Milestone 2 Full Phase 1a Pipeline (`pipelines/parse_and_align.py`, `profile_embed/cli.py`, `docs/milestone2_runbook.md`):**
+  - Hardened 7-kāṇḍa *Adhyātma Rāmāyaṇa* ITX parser (`ADHYATMA_KANDAS`, `resolve_adhyatma_kanda()`) and wired `01_raw/adhyatma_ramayana/*.itx` (+ optional Baij Nath `*.txt` + `vayu_stuti.itx` fallback) into `profile-embed parse`.
+  - Added `sync-corpus` and `init`/`run-prep --keep-bank` to preserve repaired `bank.json` & paraphrases while atomically updating `corpus.jsonl`.
+  - Added incremental `sample --only-unlabeled --scriptures --n 0` and `label --batch-prefix` + scripture/kāṇḍa-scoped `±2` context windows so Milestone 2 never re-labels or re-pays for the 3,198 *Sundara Kāṇḍa* verses.
+- **Strict Runtime (`bhakti_agent/`) vs. Eval (`bhakti_eval/`) Architectural Separation:**
+  - Extracted shared pure-stdlib `profile_embed/verbatim.py`; made `bhakti_agent/__init__.py` lazy (`__getattr__`); deleted `bhakti_agent/evals.py`.
+  - Created standalone top-level `bhakti_eval/` package (`contracts`, `schemas`, `dataset`, `checks`, `judge`, `reporting`, `client`, `cli`, `bhakti-eval` CLI) with **zero imports from `bhakti_agent`, `google.adk`, or `scripts`** (enforced by `tests/test_architecture_boundaries.py`).
+  - Excluded `bhakti_eval/` from the Cloud Run serving `Dockerfile`; updated `gcp_ops.yml` `run-eval` to install lightweight `bhakti-eval` deps without ADK runtime bloat.
+- **48-Case Golden Benchset:** Expanded `evals/golden_v1.jsonl` (retaining all 24 existing `eval_id`s + 24 new cases → **15 `sundara_only` + 33 `full_phase1a`** across all 4 scriptures & 5 categories) and synced `evals/hanuman_golden.evalset.json`.
+- **Pre-Milestone-2 Baseline Eval (`20261231_183956_6b8b354b08bc`):** Stored in `gs://bhakti-agent-prod-bhakti-data/eval_runs/` (`76.9%` overall, `100%` trajectory, `100%` `life_guidance` 3/3, `100%` `folklore_abstention` 4/4) — directly surfaced the BM25 ASCII/diacritic gap fixed above.
+
+### `6b8b354` — First-Class Eval-Driven Development (EDD) System & 24-Case Golden Suite
 - **Expanded Golden Dataset (`evals/golden_v1.jsonl` + synced `evals/hanuman_golden.evalset.json`):** 24 realistic test cases spanning 5 buckets (`direct_fact`, `life_guidance`, `sampradaya_compare`, `sanskrit_phalashruti`, `folklore_abstention`), tagged `sundara_only` (13) vs `full_phase1a` (11) for clean pre-/post-Milestone-2 benchmarking.
 - **4-Layer Eval Engine (`bhakti_agent/evals.py` + `scripts/run_eval.py`):**
   1. **Deterministic checks:** `answer_mode`, abstention precision/recall, citation UID integrity, required scripture/UID prefix coverage, verbatim Devanagari/IAST, *sampradāya* separation, retrieval hygiene.

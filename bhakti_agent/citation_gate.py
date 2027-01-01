@@ -5,28 +5,25 @@ and cloud-lightweight Gemini 3.1 Flash-Lite per-claim NLI entailment.
 from __future__ import annotations
 
 import os
-import re
-import unicodedata
 from collections.abc import Callable
 
 from pydantic import BaseModel, Field
 
 from bhakti_agent.schemas import GroundedAnswer, HydratedVerse
-
-_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]+(?:\s+[\u0900-\u097F]+)*")
-_IAST_DIACRITIC_RE = re.compile(
-    r"[A-Za-z]*[āīūṛṝḷḹēōṃḥṅñṭḍṇśṣĀĪŪṚṜḶḸĒŌṂḤṄÑṬḌṆŚṢ][A-Za-zāīūṛṝḷḹēōṃḥṅñṭḍṇśṣĀĪŪṚṜḶḸĒŌṂḤṄÑṬḌṆŚṢ]*"
+from profile_embed.verbatim import (
+    _PROSE_IAST_ALLOWLIST,
+    check_verbatim_sanskrit,
 )
 
-# Common proper-noun / domain-term allowlist in English prose (not scripture quotations)
-_PROSE_IAST_ALLOWLIST = {
-    "rāmāyaṇa", "rāma", "sītā", "lakṣmaṇa", "rāvaṇa", "sugrīva", "jāmbavān", "vibhīṣaṇa",
-    "hanumān", "cālīsā", "vāyu", "bhīma", "śiva", "pārvatī", "viṣṇu", "nārāyaṇa", "brahmā",
-    "kāṇḍa", "sundara", "adhyātma", "kiṣkindhā", "laṅkā", "aśoka", "ayodhyā", "parāśara",
-    "saṃhitā", "sampradāya", "sampradāyas", "bhakti", "dāsya", "māyā", "mokṣa", "śloka",
-    "ślokas", "phalaśruti", "jīva", "ātman", "prāṇa", "mukhyaprāṇa", "advaita", "dvaita",
-    "viśiṣṭādvaita", "vālmīki", "tulsīdās",
-}
+__all__ = [
+    "_PROSE_IAST_ALLOWLIST",
+    "NliChecker",
+    "check_verbatim_sanskrit",
+    "gemini_flash_lite_nli_check",
+    "prune_or_abstain",
+    "verify_grounded_answer",
+    "verify_grounded_answer_detailed",
+]
 
 
 class _NliVerdict(BaseModel):
@@ -59,35 +56,6 @@ def gemini_flash_lite_nli_check(claim: str, cited_verses: list[HydratedVerse]) -
         stage="runtime_nli_gate",
     )
     return verdict.entailed, verdict.reason
-
-
-def _nfc(text: str) -> str:
-    return unicodedata.normalize("NFC", text)
-
-
-def check_verbatim_sanskrit(text: str, hydrated_verses: list[HydratedVerse]) -> list[str]:
-    """Reject Devanagari or non-allowlisted IAST tokens in answer text that don't appear verbatim
-    in the hydrated Postgres verses.
-    """
-    errors: list[str] = []
-    corpus_dev = " ".join(_nfc(v.raw_devanagari) for v in hydrated_verses)
-    corpus_iast = " ".join(_nfc(v.raw_iast).lower() for v in hydrated_verses)
-    corpus_tr = " ".join(_nfc(v.translation).lower() for v in hydrated_verses)
-    norm_text = _nfc(text)
-
-    for match in _DEVANAGARI_RE.findall(norm_text):
-        span = match.strip()
-        if span and span not in corpus_dev:
-            errors.append(f"Non-verbatim Devanagari span not found in hydrated verses: '{span}'")
-
-    for tok in _IAST_DIACRITIC_RE.findall(norm_text):
-        low = tok.lower()
-        if low in _PROSE_IAST_ALLOWLIST:
-            continue
-        if low not in corpus_iast and low not in corpus_tr:
-            errors.append(f"Non-verbatim IAST token not found in hydrated verses: '{tok}'")
-
-    return errors
 
 
 def verify_grounded_answer_detailed(

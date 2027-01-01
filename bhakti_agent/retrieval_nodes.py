@@ -319,7 +319,7 @@ def fuse_and_hydrate(ctx: Context, node_input: dict[str, Any]) -> Event:
 
     w_prof = float(os.getenv("BHAKTI_RRF_PROFILE_WEIGHT", "1.0"))
     w_bm25 = float(os.getenv("BHAKTI_RRF_BM25_WEIGHT", "1.0"))
-    top_n = int(os.getenv("BHAKTI_RRF_TOP_N", "8"))
+    top_n = int(os.getenv("BHAKTI_RRF_TOP_N", "12"))
     fused = weighted_rrf_fuse(
         channel_hits,
         channel_weights={"profile": w_prof, "bm25": w_bm25},

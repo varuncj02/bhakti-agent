@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from pipelines.draft_episodes import apply_approved_episode_titles
 from pipelines.parse_and_align import (
+    ADHYATMA_KANDAS,
     attach_adhyatma_translations,
     merge_aligned_sundara_kanda,
     parse_adhyatma_ramayana_itx,
@@ -19,6 +20,7 @@ from pipelines.parse_and_align import (
     parse_hanuman_chalisa_itx,
     parse_valmiki_net_sarga_html,
     parse_vayu_stuti_text,
+    resolve_adhyatma_kanda,
 )
 from profile_embed.cli import app as cli_app
 from profile_embed.cli import is_gate_open
@@ -285,3 +287,209 @@ def test_end_to_end_cli_pipeline_without_api_calls(tmp_path: Path) -> None:
 def test_parse_hanuman_chalisa_rejects_wrong_count() -> None:
     with pytest.raises(ValueError, match="Expected exactly 43"):
         parse_hanuman_chalisa_itx("only one line ||\n")
+
+
+def test_adhyatma_kandas_and_resolver() -> None:
+    assert len(ADHYATMA_KANDAS) == 7
+    assert [num for num, _, _ in ADHYATMA_KANDAS] == [1, 2, 3, 4, 5, 6, 7]
+
+    cases = [
+        ("adhyAtmarAmAyaNa1bAlakANDa.itx", (1, "Bala Kanda")),
+        ("01_bala_kanda.itx", (1, "Bala Kanda")),
+        ("baala.en.txt", (1, "Bala Kanda")),
+        ("02_ayodhya_kanda.itx", (2, "Ayodhya Kanda")),
+        ("adhyAtmarAmAyaNa3araNyakANDa.itx", (3, "Aranya Kanda")),
+        ("04_kiskindha.itx", (4, "Kishkindha Kanda")),
+        ("adhyAtmarAmAyaNa4kiShkindhAkANDa.itx", (4, "Kishkindha Kanda")),
+        ("ar_5_sundara.itx", (5, "Sundara Kanda")),
+        ("06_lanka.txt", (6, "Yuddha Kanda")),
+        ("06_yuddha_kanda.en.txt", (6, "Yuddha Kanda")),
+        ("07_uttara_kanda.itx", (7, "Uttara Kanda")),
+        ("03.itx", (3, "Aranya Kanda")),
+        ("kanda_07.txt", (7, "Uttara Kanda")),
+        ("ar_02.itx", (2, "Ayodhya Kanda")),
+    ]
+    for fname, expected in cases:
+        assert resolve_adhyatma_kanda(fname) == expected, fname
+
+    for bad in ("08_extra.itx", "baij_nath_1913.txt", "readme.txt", "adhyatma_ramayana.itx", "notes_v2.itx"):
+        assert resolve_adhyatma_kanda(bad) is None, bad
+
+
+def test_parse_adhyatma_ramayana_itx_hardened_quirks() -> None:
+    raw_itx = """
+\\documentclass{article}
+% Preamble should be stripped
+\\begin{document}
+##
+Text title : Adhyatmaramayana Balakanda
+File name : adhyAtmarAmAyaNa1bAlakANDa.itx
+Encoded by : Test Volunteer
+Proofread by : Test Proofreader
+Latest update : 2024
+##
+Send corrections to : test@example.org
+Site access : https://sanskritdocuments.org
+Description : Sanskrit ITRANS text
+Language : Sanskrit
+Document format : ITRANS
+Reference : Gita Press
+Notes : Test notes
+
+|| atha prathamaH sargaH ||
+shrIrAmaM rAmabhadraM ca | namAmi || 1 ||
+iti shrutvA vacas tasya | hanUmAn abravIt || 2 ||
+## inline note ## rAmo rAjamaNiH sadA | vijayate || 3 ||
+iti shrImadadhyAtmarAmAyaNe umAmaheshvarasaMvAde bAlakANDe prathamaH sargaH || 1 ||
+
+% Explicit sargaH header followed by verse 1 must NOT double-increment sarga!
+sargaH 2
+dhyAtvA rAmaM parAtmAnaM | uvAca ॥ १ ॥
+sItA mUlaprakRRitiH sA | j~neyA || 2-2 ||
+iti śrīmadadhyātmarāmāyaṇe bālakāṇḍe dvitīyaḥ sargaḥ samāptaḥ ||
+
+% Monotonic verse-reset after colophon / >=3 verses without explicit header
+tRRitIye sarge prathamaM | vAkyaM || 1 ||
+tRRitIye sarge dvitIyaM | vAkyaM || 2 ||
+tRRitIye sarge tRRitIyaM | vAkyaM || 3 ||
+
+% Pure monotonic reset (last_v_num >= 3, no colophon, no header) -> sarga 4
+caturthe sarge vAkyaM | ekaM || 1 ||
+% Explicit Devanagari sarga.verse prefix -> sarga 5
+pa~nchame sarge vAkyaM | ekaM ॥ ५.१ ॥
+% Duplicate identical verse should be cleanly deduplicated
+pa~nchame sarge vAkyaM | ekaM ॥ ५.१ ॥
+
+atha ShoDashaH sargaH
+antimaM vAkyaM rAmAya | namaH || 1 ||
+\\end{document}
+ignored footer verse || 99 ||
+"""
+    verses = parse_adhyatma_ramayana_itx(raw_itx, kanda_num=1, kanda_name="Bala Kanda")
+    uids = [v.uid for v in verses]
+    assert uids == [
+        "pur:adhyatma_ramayana:01:001:001",
+        "pur:adhyatma_ramayana:01:001:002",
+        "pur:adhyatma_ramayana:01:001:003",
+        "pur:adhyatma_ramayana:01:002:001",
+        "pur:adhyatma_ramayana:01:002:002",
+        "pur:adhyatma_ramayana:01:003:001",
+        "pur:adhyatma_ramayana:01:003:002",
+        "pur:adhyatma_ramayana:01:003:003",
+        "pur:adhyatma_ramayana:01:004:001",
+        "pur:adhyatma_ramayana:01:005:001",
+        "pur:adhyatma_ramayana:01:016:001",
+    ]
+    # Real verse starting with "iti shrutvA" must NOT be stripped as colophon
+    assert "iti śrutvā" in verses[1].raw_iast.lower()
+    # Metadata, colophon, and footer must never leak into verse text
+    all_iast = " ".join(v.raw_iast.lower() for v in verses)
+    assert "encoded by" not in all_iast
+    assert "ignored footer" not in all_iast
+    assert "umāmaheśvara" not in all_iast
+    assert all(v.scripture == "Adhyatma Ramayana" for v in verses)
+    assert all(v.kanda == "Bala Kanda" for v in verses)
+    assert all(v.canon_layer == "purana_ramayana" for v in verses)
+    assert all(v.sampradaya == "advaita_ramayana" for v in verses)
+    assert all(v.language == "sa" for v in verses)
+    assert verses[-1].episode_id == "adhyatma-01-16"
+
+
+def test_cli_parse_7_adhyatma_kandas_baij_nath_and_vayu_stuti_itx(tmp_path: Path) -> None:
+    runner = CliRunner()
+    raw_dir = tmp_path / "01_raw"
+    adh_dir = raw_dir / "adhyatma_ramayana"
+    adh_dir.mkdir(parents=True)
+
+    # Create all 7 kandas in scrambled filenames to verify deterministic (kanda_num, name) sorting
+    kanda_files = [
+        ("07_uttara_kanda.itx", "uttaraM vAkyaM || 1 ||\nuttaraM dvitIyaM || 2 ||\n"),
+        ("adhyAtmarAmAyaNa1bAlakANDa.itx", "bAlaM prathamaM || 1 ||\nbAlaM dvitIyaM || 2 ||\n"),
+        ("02_ayodhya_kanda.itx", "ayodhyA prathamaM || 1 ||\nayodhyA dvitIyaM || 2 ||\n"),
+        ("03_aranya_kanda.itx", "araNyaM prathamaM || 1 ||\n"),
+        ("04_kishkindha_kanda.itx", "kiShkindhA prathamaM || 1 ||\n"),
+        ("ar_5_sundara.itx", "sundaraM prathamaM || 1 ||\n"),
+        ("06_lanka.itx", "yuddhaM prathamaM || 1 ||\n"),
+        ("unrecognized_notes.itx", "ignored || 1 ||\n"),
+    ]
+    for fname, body in kanda_files:
+        (adh_dir / fname).write_text(body, encoding="utf-8")
+
+    # Kanda 1: full 100% Baij Nath translation via exact stem .en.txt
+    (adh_dir / "adhyAtmarAmAyaNa1bAlakANDa.en.txt").write_text(
+        "CANTO 1\n1. First Bala verse.\n2. Second Bala verse.\n",
+        encoding="utf-8",
+    )
+    # Kanda 2: partial 50% Baij Nath translation via baij_nath/ subfolder (must WARN, not abort!)
+    baij_dir = adh_dir / "baij_nath"
+    baij_dir.mkdir()
+    (baij_dir / "baij_nath_02_ayodhya.txt").write_text(
+        "CANTO I\n1. First Ayodhya verse only.\n",
+        encoding="utf-8",
+    )
+
+    # Vayu Stuti fallback: provide vayu_stuti.itx (NO vayu_stuti.html)
+    vs_lines = [
+        "\\begin{document}",
+        "nakha stuti",
+        "pAntvasmAn puruhUta || 1 ||",
+        "lakShmIkAnta || 2 ||",
+        "vAyu stuti prArambha",
+    ] + [f"shrImadviShNva~Nghri niShThA {i} ||" for i in range(1, 42)] + ["\\end{document}"]
+    (raw_dir / "vayu_stuti.itx").write_text("\n".join(vs_lines) + "\n", encoding="utf-8")
+
+    res = runner.invoke(cli_app, ["parse", "--data-dir", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    out_flat = " ".join(res.output.split())
+    assert "Unresolved Adhyatma Ramayana file skipped" in out_flat
+    assert "WARNING" in out_flat and "< 95%" in out_flat
+    assert "Sanskrit-only" in out_flat
+    assert "vayu_stuti.itx" in out_flat
+
+    # Verify both parsed and enriched outputs exist and contain deterministic kanda order 1..7
+    parsed_adh = tmp_path / "02_parsed_jsonl" / "adhyatma_ramayana.jsonl"
+    enriched_adh = tmp_path / "03_enriched_jsonl" / "adhyatma_ramayana.jsonl"
+    assert parsed_adh.exists() and enriched_adh.exists()
+    assert parsed_adh.read_text(encoding="utf-8") == enriched_adh.read_text(encoding="utf-8")
+
+    adh_records = [
+        VerseRecord.model_validate_json(ln)
+        for ln in enriched_adh.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    assert len(adh_records) == 10
+    kanda_seq = [v.kanda for v in adh_records]
+    assert kanda_seq == [
+        "Bala Kanda",
+        "Bala Kanda",
+        "Ayodhya Kanda",
+        "Ayodhya Kanda",
+        "Aranya Kanda",
+        "Kishkindha Kanda",
+        "Sundara Kanda",
+        "Yuddha Kanda",
+        "Uttara Kanda",
+        "Uttara Kanda",
+    ]
+    # Kanda 1 has 100% EN, Kanda 2 has 1/2 EN, Kanda 3..7 Sanskrit-only
+    assert adh_records[0].primary_translation == "First Bala verse."
+    assert adh_records[1].primary_translation == "Second Bala verse."
+    assert adh_records[2].primary_translation == "First Ayodhya verse only."
+    assert adh_records[3].primary_translation == ""
+    assert adh_records[4].primary_translation == ""
+
+    # Verify Vayu Stuti parsed into phase1a.jsonl via .itx fallback (no duplicate UIDs with adhyatma)
+    enriched_p1a = tmp_path / "03_enriched_jsonl" / "phase1a.jsonl"
+    p1a_records = [
+        VerseRecord.model_validate_json(ln)
+        for ln in enriched_p1a.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    assert len(p1a_records) == 43
+    assert all(v.scripture == "Vayu Stuti" for v in p1a_records)
+
+    # Verify attach_adhyatma_translations default min_coverage=0.95 still raises ValueError strictly
+    k2_only = [v.model_copy(update={"translations": []}) for v in adh_records if v.kanda == "Ayodhya Kanda"]
+    with pytest.raises(ValueError, match="translation coverage"):
+        attach_adhyatma_translations(k2_only, {(1, 1): "Only one"})
+

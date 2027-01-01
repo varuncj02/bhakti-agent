@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import random
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Annotated
@@ -216,13 +217,18 @@ def download(
 def parse(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
-    """Step 1b: Parse & align downloaded Phase 1a texts into `<data-dir>/02_parsed_jsonl/phase1a.jsonl`."""
+    """Step 1b: Parse & align downloaded Phase 1a texts into `<data-dir>/02_parsed_jsonl/`."""
     from pipelines.parse_and_align import (
+        attach_adhyatma_translations,
+        find_adhyatma_translation_file,
         merge_aligned_sundara_kanda,
+        parse_adhyatma_ramayana_itx,
+        parse_baij_nath_translations,
         parse_gretil_sundara_kanda,
         parse_hanuman_chalisa_itx,
         parse_valmiki_net_sarga_html,
         parse_vayu_stuti_text,
+        resolve_adhyatma_kanda,
     )
 
     base = _resolve_data_dir(data_dir)
@@ -266,37 +272,101 @@ def parse(
             console.print(f"[yellow]WARNING: Hanuman Chalisa parse skipped:[/yellow] {exc}")
 
     vs_path = raw_dir / "vayu_stuti.html"
+    if not vs_path.exists():
+        vs_path = raw_dir / "vayu_stuti.itx"
     if vs_path.exists():
         try:
             vs = parse_vayu_stuti_text(vs_path.read_text(encoding="utf-8", errors="ignore"))
             all_verses.extend(vs)
-            console.print(f"Parsed Vayu Stuti: {len(vs)} units")
+            console.print(f"Parsed Vayu Stuti ({vs_path.name}): {len(vs)} units")
         except ValueError as exc:
             console.print(f"[yellow]WARNING: Vayu Stuti parse skipped:[/yellow] {exc}")
 
-    # Final safety guard: unique UIDs and non-empty segments
-    deduped: list[VerseRecord] = []
+    adhyatma_verses: list[VerseRecord] = []
+    adhyatma_dir = raw_dir / "adhyatma_ramayana"
+    if adhyatma_dir.is_dir():
+        resolved_itx: list[tuple[int, str, Path]] = []
+        for itx_path in sorted(adhyatma_dir.glob("*.itx")):
+            resolved = resolve_adhyatma_kanda(itx_path.name)
+            if resolved is None:
+                console.print(
+                    f"[yellow]WARNING: Unresolved Adhyatma Ramayana file skipped:[/yellow] {itx_path.name}"
+                )
+                continue
+            resolved_itx.append((resolved[0], resolved[1], itx_path))
+        resolved_itx.sort(key=lambda item: (item[0], item[2].name))
+
+        for k_num, k_name, itx_path in resolved_itx:
+            k_verses = parse_adhyatma_ramayana_itx(
+                itx_path.read_text(encoding="utf-8", errors="ignore"),
+                kanda_num=k_num,
+                kanda_name=k_name,
+            )
+            tr_path = find_adhyatma_translation_file(itx_path, k_num, adhyatma_dir)
+            if tr_path is not None:
+                en_map = parse_baij_nath_translations(
+                    tr_path.read_text(encoding="utf-8", errors="ignore")
+                )
+                cov = attach_adhyatma_translations(k_verses, en_map, min_coverage=0.0)
+                console.print(
+                    f"Parsed Adhyatma Ramayana {k_name} ({itx_path.name}): {len(k_verses)} verses "
+                    f"(Baij Nath EN coverage {cov:.1%} from {tr_path.name})"
+                )
+                if cov < 0.95:
+                    console.print(
+                        f"[bold yellow]WARNING:[/bold yellow] Adhyatma Ramayana {k_name} "
+                        f"Baij Nath translation coverage {cov:.1%} < 95% (continuing without abort)."
+                    )
+            else:
+                console.print(
+                    f"Parsed Adhyatma Ramayana {k_name} ({itx_path.name}): {len(k_verses)} verses "
+                    "(Sanskrit-only; no Baij Nath .txt found)"
+                )
+            adhyatma_verses.extend(k_verses)
+        if resolved_itx:
+            console.print(
+                f"Parsed Adhyatma Ramayana total: {len(adhyatma_verses)} verses "
+                f"across {len(resolved_itx)} file(s)"
+            )
+
+    # Final safety guard: unique UIDs and non-empty segments across all outputs
+    def _dedupe(items: list[VerseRecord], seen_uids: set[str]) -> list[VerseRecord]:
+        out: list[VerseRecord] = []
+        for v in items:
+            if not v.segments:
+                continue
+            if v.uid in seen_uids:
+                suffix = 2
+                while f"{v.uid}_{suffix}" in seen_uids:
+                    suffix += 1
+                v = v.model_copy(update={"uid": f"{v.uid}_{suffix}"})
+            seen_uids.add(v.uid)
+            out.append(v)
+        return out
+
     seen_uids: set[str] = set()
-    for v in all_verses:
-        if not v.segments:
-            continue
-        if v.uid in seen_uids:
-            suffix = 2
-            while f"{v.uid}_{suffix}" in seen_uids:
-                suffix += 1
-            v = v.model_copy(update={"uid": f"{v.uid}_{suffix}"})
-        seen_uids.add(v.uid)
-        deduped.append(v)
+    deduped = _dedupe(all_verses, seen_uids)
+    deduped_adhyatma = _dedupe(adhyatma_verses, seen_uids)
+
+    enriched_dir = base / "03_enriched_jsonl"
+    enriched_dir.mkdir(parents=True, exist_ok=True)
 
     out_path = out_dir / "phase1a.jsonl"
     with out_path.open("w", encoding="utf-8") as f:
         for v in deduped:
             f.write(v.model_dump_json() + "\n")
-    enriched_dir = base / "03_enriched_jsonl"
-    enriched_dir.mkdir(parents=True, exist_ok=True)
     enriched_path = enriched_dir / "phase1a.jsonl"
     enriched_path.write_text(out_path.read_text(encoding="utf-8"), encoding="utf-8")
     console.print(f"[green]Wrote {len(deduped)} verses[/green] -> {out_path}")
+
+    if deduped_adhyatma:
+        adh_out = out_dir / "adhyatma_ramayana.jsonl"
+        with adh_out.open("w", encoding="utf-8") as f:
+            for v in deduped_adhyatma:
+                f.write(v.model_dump_json() + "\n")
+        adh_enriched = enriched_dir / "adhyatma_ramayana.jsonl"
+        adh_enriched.write_text(adh_out.read_text(encoding="utf-8"), encoding="utf-8")
+        console.print(f"[green]Wrote {len(deduped_adhyatma)} verses[/green] -> {adh_out}")
 
 
 @app.command(name="load-postgres")
@@ -317,19 +387,11 @@ def load_postgres(
 # ---------------------------------------------------------------------------
 # Phase 1a Commands: init, paraphrase, sample, label, calibrate, repair, posteriors
 # ---------------------------------------------------------------------------
-@app.command()
-def init(
-    run: Annotated[Path, typer.Option("--run", help="Run directory (e.g. /mnt/data/runs/p1a)")],
-    corpus: Annotated[str, typer.Option("--corpus", help="Glob pattern for enriched JSONL files")],
-) -> None:
-    """Step 3: Initialize a run directory with seed bank v0 and validated corpus JSONL."""
-    run.mkdir(parents=True, exist_ok=True)
-    bank = build_seed_bank()
-    _save_bank(run, bank)
-
-    files = sorted(glob.glob(corpus))
+def _validate_and_write_corpus(run: Path, corpus_glob: str) -> list[VerseRecord]:
+    """Load, validate (non-empty, unique UIDs, non-empty segments), and atomically write corpus.jsonl."""
+    files = sorted(glob.glob(corpus_glob))
     if not files:
-        raise typer.BadParameter(f"No files matched glob: {corpus}")
+        raise typer.BadParameter(f"No files matched glob: {corpus_glob}")
 
     seen_uids: set[str] = set()
     verses: list[VerseRecord] = []
@@ -346,14 +408,122 @@ def init(
                 seen_uids.add(v.uid)
                 verses.append(v)
 
-    with (run / "corpus.jsonl").open("w", encoding="utf-8") as out:
-        for v in verses:
-            out.write(v.model_dump_json() + "\n")
+    if not verses:
+        raise ValueError(f"Corpus matched by {corpus_glob!r} is empty (0 verses).")
 
-    console.print(
-        f"[green]Initialized {run}[/green]: {len(verses)} verses, "
-        f"{len(bank.questions)} seed questions ({bank.total_options()} options)."
+    run.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=run,
+            prefix=".corpus.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            for v in verses:
+                tf.write(v.model_dump_json() + "\n")
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, run / "corpus.jsonl")
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    return verses
+
+
+@app.command()
+def init(
+    run: Annotated[Path, typer.Option("--run", help="Run directory (e.g. /mnt/data/runs/p1a)")],
+    corpus: Annotated[str, typer.Option("--corpus", help="Glob pattern for enriched JSONL files")],
+    keep_bank: Annotated[
+        bool,
+        typer.Option("--keep-bank", help="Preserve existing bank.json (repaired definitions & paraphrases) if present"),
+    ] = False,
+) -> None:
+    """Step 3: Initialize a run directory with seed bank v0 and validated corpus JSONL."""
+    run.mkdir(parents=True, exist_ok=True)
+    bank_path = run / "bank.json"
+    if keep_bank and bank_path.exists():
+        bank = _load_bank(run)
+        bank_msg = f"preserved existing bank.json ({len(bank.questions)} questions, {bank.total_options()} options)"
+    else:
+        bank = build_seed_bank()
+        _save_bank(run, bank)
+        bank_msg = f"{len(bank.questions)} seed questions ({bank.total_options()} options)"
+
+    verses = _validate_and_write_corpus(run, corpus)
+
+    console.print(f"[green]Initialized {run}[/green]: {len(verses)} verses, {bank_msg}.")
+
+
+@app.command(name="sync-corpus")
+def sync_corpus(
+    run: Annotated[Path, typer.Option("--run", help="Existing run directory (e.g. /mnt/data/runs/p1a)")],
+    corpus: Annotated[
+        str | None,
+        typer.Option(
+            "--corpus",
+            help="Glob pattern for enriched JSONL files (defaults to <data-dir>/03_enriched_jsonl/*.jsonl)",
+        ),
+    ] = None,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Safely update `<run>/corpus.jsonl` without overwriting repaired `bank.json` or checkpoints."""
+    bank_path = run / "bank.json"
+    if not bank_path.exists():
+        console.print(
+            f"[red]ERROR:[/red] Missing {bank_path}. "
+            f"Run `profile-embed init --run {run} --corpus ...` to initialize a new run first."
+        )
+        raise typer.Exit(code=1)
+
+    corpus_glob = corpus
+    if corpus_glob is None:
+        base = _resolve_data_dir(data_dir)
+        corpus_glob = str(base / "03_enriched_jsonl" / "*.jsonl")
+
+    old_by_uid: dict[str, VerseRecord] = (
+        {v.uid: v for v in _load_verses(run)} if (run / "corpus.jsonl").exists() else {}
     )
+    annotated_uids = {r.uid for r in _load_annotations(run)}
+
+    new_verses = _validate_and_write_corpus(run, corpus_glob)
+    new_by_uid = {v.uid: v for v in new_verses}
+
+    old_uids = set(old_by_uid)
+    new_uids = set(new_by_uid)
+    added_uids = new_uids - old_uids
+    removed_uids = old_uids - new_uids
+    unchanged_uids = old_uids & new_uids
+
+    all_scriptures = sorted(
+        {v.scripture for v in old_by_uid.values()} | {v.scripture for v in new_by_uid.values()}
+    )
+    console.print(
+        f"[green]Synced corpus in {run}[/green]: +{len(added_uids)} added, "
+        f"-{len(removed_uids)} removed, {len(unchanged_uids)} unchanged "
+        f"(total {len(new_verses)} verses). Preserved bank.json and existing artifacts."
+    )
+    for sc in all_scriptures:
+        s_old = {u for u, v in old_by_uid.items() if v.scripture == sc}
+        s_new = {u for u, v in new_by_uid.items() if v.scripture == sc}
+        console.print(
+            f"  {sc}: +{len(s_new - s_old)} added, -{len(s_old - s_new)} removed, "
+            f"{len(s_old & s_new)} unchanged (total {len(s_new)})"
+        )
+
+    removed_annotated = sorted(removed_uids & annotated_uids)
+    if removed_annotated:
+        sample_uids = ", ".join(removed_annotated[:5])
+        console.print(
+            f"[bold yellow]WARNING:[/bold yellow] {len(removed_annotated)} previously annotated UID(s) "
+            f"were removed from corpus.jsonl! Sample UIDs: {sample_uids}"
+        )
 
 
 class _ParaphraseOut(BaseModel):
@@ -422,15 +592,23 @@ def run_prep(
     calib_n: Annotated[int, typer.Option("--calib-n")] = 600,
     min_per_text: Annotated[int, typer.Option("--min-per-text")] = 45,
     skip_postgres: Annotated[bool, typer.Option("--skip-postgres")] = False,
+    keep_bank: Annotated[
+        bool,
+        typer.Option("--keep-bank", help="Preserve existing bank.json and samples/calib.json if present"),
+    ] = False,
 ) -> None:
     """Combined single-container prep: parse -> load-postgres -> init -> paraphrase -> sample."""
     base = _resolve_data_dir(data_dir)
     parse(data_dir=base)
     if not skip_postgres:
         load_postgres(data_dir=base)
-    init(run=run, corpus=str(base / "03_enriched_jsonl" / "*.jsonl"))
+    init(run=run, corpus=str(base / "03_enriched_jsonl" / "*.jsonl"), keep_bank=keep_bank)
     paraphrase(run=run)
-    sample(run=run, name="calib", n=calib_n, min_per_text=min_per_text)
+    calib_path = run / "samples" / "calib.json"
+    if keep_bank and calib_path.exists():
+        console.print(f"[cyan]Preserved existing[/cyan] {calib_path}")
+    else:
+        sample(run=run, name="calib", n=calib_n, min_per_text=min_per_text)
     console.print(f"[bold green]run-prep complete[/bold green] for {run}")
 
 
@@ -443,30 +621,103 @@ def sample(
     enrich_dim: Annotated[str, typer.Option("--enrich-dim")] = "",
     prod_view: Annotated[str, typer.Option("--prod-view")] = "flash_p0_full",
     seed: Annotated[int, typer.Option("--seed")] = 42,
+    scriptures: Annotated[
+        str | None,
+        typer.Option("--scriptures", help="Comma-separated case-insensitive scripture filter"),
+    ] = None,
+    only_unlabeled: Annotated[
+        bool,
+        typer.Option(
+            "--only-unlabeled",
+            help="Exclude verses already labeled for every target question in --pass under --prod-view",
+        ),
+    ] = False,
+    pass_num: Annotated[
+        int,
+        typer.Option("--pass", help="Question pass number used with --only-unlabeled"),
+    ] = 1,
+    statuses: Annotated[
+        str,
+        typer.Option("--statuses", help="Comma-separated question statuses used with --only-unlabeled"),
+    ] = "active,repaired",
 ) -> None:
-    """Steps 5 & 14: Draw stratified calibration sample, or rare-question enriched sample."""
+    """Steps 5 & 14: Draw stratified calibration sample, rare-question enriched sample, or incremental sample."""
+    if n < 0:
+        raise typer.BadParameter("--n must be >= 0 (use 0 to select all matching verses).")
+
     verses = _load_verses(run)
+    if scriptures:
+        allowed_scriptures = {s.strip().lower() for s in scriptures.split(",") if s.strip()}
+        verses = [v for v in verses if v.scripture.lower() in allowed_scriptures]
+        if not verses:
+            console.print(f"[red]ERROR:[/red] No verses matched --scriptures={scriptures!r}.")
+            raise typer.Exit(code=1)
+
+    samples_dir = run / "samples"
+    samples_dir.mkdir(exist_ok=True)
+
+    if only_unlabeled:
+        bank = _load_bank(run)
+        status_set = {s.strip() for s in statuses.split(",") if s.strip()}
+        target_qids = {
+            q.qid for q in bank.questions if q.pass_num == pass_num and q.status in status_set
+        }
+        if not target_qids:
+            console.print(
+                f"[red]ERROR:[/red] No questions in bank.json match --pass={pass_num} "
+                f"and --statuses={statuses!r}."
+            )
+            raise typer.Exit(code=1)
+        labeled_qids_by_uid: dict[str, set[str]] = defaultdict(set)
+        for r in _load_annotations(run):
+            if r.view == prod_view:
+                labeled_qids_by_uid[r.uid].add(r.qid)
+        verses = [
+            v for v in verses if not target_qids.issubset(labeled_qids_by_uid.get(v.uid, set()))
+        ]
+        if not verses:
+            (samples_dir / f"{name}.json").write_text("[]", encoding="utf-8")
+            console.print(
+                f"[cyan]0 unlabeled verses remain[/cyan] for pass {pass_num} ({prod_view}); "
+                f"saved empty sample '{name}'."
+            )
+            return
+
     rng = random.Random(seed)
     chosen: list[str] = []
 
     if enrich_dim:
         bank = _load_bank(run)
         q = bank.by_id(enrich_dim)
+        allowed_uids = {v.uid for v in verses}
         rows = _load_annotations(run)
         pos_uids = [
             r.uid
             for r in rows
-            if r.qid == enrich_dim and r.view == prod_view and r.status == "ok" and r.answer != q.default_option
+            if r.uid in allowed_uids
+            and r.qid == enrich_dim
+            and r.view == prod_view
+            and r.status == "ok"
+            and r.answer != q.default_option
         ]
         neg_uids = [
             r.uid
             for r in rows
-            if r.qid == enrich_dim and r.view == prod_view and r.status == "ok" and r.answer == q.default_option
+            if r.uid in allowed_uids
+            and r.qid == enrich_dim
+            and r.view == prod_view
+            and r.status == "ok"
+            and r.answer == q.default_option
         ]
         rng.shuffle(pos_uids)
         rng.shuffle(neg_uids)
-        half = n // 2
-        chosen = sorted(set(pos_uids[:half] + neg_uids[: n - min(half, len(pos_uids))]))
+        if n == 0:
+            chosen = sorted(set(pos_uids + neg_uids))
+        else:
+            half = n // 2
+            chosen = sorted(set(pos_uids[:half] + neg_uids[: n - min(half, len(pos_uids))]))
+    elif n == 0:
+        chosen = sorted({v.uid for v in verses})
     else:
         by_text: dict[str, list[VerseRecord]] = defaultdict(list)
         for v in verses:
@@ -482,10 +733,47 @@ def sample(
         chosen.extend(v.uid for v in remaining[: max(0, n - len(chosen))])
         chosen = sorted(set(chosen))
 
-    samples_dir = run / "samples"
-    samples_dir.mkdir(exist_ok=True)
     (samples_dir / f"{name}.json").write_text(json.dumps(chosen, indent=2), encoding="utf-8")
     console.print(f"[green]Saved sample '{name}'[/green] with {len(chosen)} verses.")
+
+
+_MULTI_KANDA_SCRIPTURES = {"Valmiki Ramayana", "Adhyatma Ramayana"}
+_MULTI_KANDA_CANON_LAYERS = {"itihasa", "purana_ramayana"}
+
+
+def _same_context_scope(target: VerseRecord, neighbor: VerseRecord) -> bool:
+    if neighbor.scripture != target.scripture:
+        return False
+    if (
+        target.scripture in _MULTI_KANDA_SCRIPTURES
+        or target.canon_layer in _MULTI_KANDA_CANON_LAYERS
+    ):
+        return neighbor.kanda == target.kanda
+    return True
+
+
+def _scoped_context_neighbors(
+    verses: list[VerseRecord],
+    pos: int,
+    window: int = 2,
+) -> tuple[list[VerseRecord], list[VerseRecord]]:
+    """Return ±window neighbors strictly bounded by scripture (and kanda for multi-kanda epics)."""
+    target = verses[pos]
+    prev_verses: list[VerseRecord] = []
+    for idx in range(pos - 1, max(-1, pos - 1 - window), -1):
+        nb = verses[idx]
+        if not _same_context_scope(target, nb):
+            break
+        prev_verses.append(nb)
+    prev_verses.reverse()
+
+    next_verses: list[VerseRecord] = []
+    for idx in range(pos + 1, min(len(verses), pos + 1 + window)):
+        nb = verses[idx]
+        if not _same_context_scope(target, nb):
+            break
+        next_verses.append(nb)
+    return prev_verses, next_verses
 
 
 @app.command()
@@ -501,6 +789,10 @@ def label(
     collect: Annotated[bool, typer.Option("--collect")] = False,
     poll_interval: Annotated[int, typer.Option("--poll-interval")] = 30,
     max_verses_per_batch: Annotated[int, typer.Option("--max-verses-per-batch")] = 700,
+    batch_prefix: Annotated[
+        str | None,
+        typer.Option("--batch-prefix", help="Override batch job filename prefix (defaults to --sample)"),
+    ] = None,
 ) -> None:
     """Steps 6, 10, 12, 14, 20: Prepare, submit, and collect resumable Gemini Batch labeling jobs.
 
@@ -513,6 +805,8 @@ def label(
 
     if submit_only and collect:
         raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
+
+    prefix = batch_prefix.strip() if (batch_prefix and batch_prefix.strip()) else sample_name
 
     bank = _load_bank(run)
     verses = _load_verses(run)
@@ -620,7 +914,7 @@ def label(
         usd = record_batch_results_cost(
             results_path=res_path,
             ledger=ledger,
-            stage=f"label_{sample_name}_p{pass_num}",
+            stage=f"label_{prefix}_p{pass_num}",
             model=model_name,
             job_id=state.get("job_name") or res_path.stem,
         )
@@ -649,7 +943,7 @@ def label(
             schema = build_label_group_schema(grp, model_name=f"LblP{pass_num}G{g_idx}")
             for c_idx, v_chunk in enumerate(verse_chunks):
                 chunk_tag = f"_c{c_idx}" if len(verse_chunks) > 1 else ""
-                req_path = jobs_dir / f"{sample_name}_p{pass_num}{dim_tag}_{vname}_g{g_idx}{chunk_tag}.jsonl"
+                req_path = jobs_dir / f"{prefix}_p{pass_num}{dim_tag}_{vname}_g{g_idx}{chunk_tag}.jsonl"
                 state_path = req_path.with_suffix(".state.json")
                 batch_specs.append((vname, vspec, g_idx, grp, schema, req_path, state_path, v_chunk))
 
@@ -720,6 +1014,19 @@ def label(
     for vname, vspec, _g_idx, grp, schema, req_path, state_path, v_chunk in batch_specs:
         res_path = req_path.with_suffix(".results.jsonl")
         if state_path.exists() or res_path.exists():
+            missing_pairs = sum(
+                1
+                for v in v_chunk
+                for q in grp
+                if (v.uid, q.qid, vname) not in existing
+            )
+            if missing_pairs > 0:
+                console.print(
+                    f"[bold yellow]WARNING:[/bold yellow] Existing checkpoint {state_path.name} "
+                    f"is skipping {req_path.name}, which still has {missing_pairs} unlabeled "
+                    f"(uid, qid, view) pair(s). Use a fresh --sample (e.g. `sample --only-unlabeled`) "
+                    f"or a distinct --batch-prefix to label new verses without checkpoint collisions."
+                )
             console.print(f"[cyan]Checkpoint exists[/cyan] for {req_path.name}; skipping rewrite/resubmit.")
             pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
             continue
@@ -735,11 +1042,12 @@ def label(
             if all((v.uid, q.qid, vname) in existing for q in grp):
                 continue
             pos = by_idx[v.uid]
+            prev_verses, next_verses = _scoped_context_neighbors(verses, pos, window=2)
             prompt = render_verse_prompt(
                 v,
                 mode=vspec.input_mode,
-                prev_verses=verses[max(0, pos - 2) : pos],
-                next_verses=verses[pos + 1 : pos + 3],
+                prev_verses=prev_verses,
+                next_verses=next_verses,
             )
             items.append((v.uid, prompt))
 

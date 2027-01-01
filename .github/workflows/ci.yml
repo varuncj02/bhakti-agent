@@ -30,11 +30,12 @@ jobs:
           pip install -e ".[pipeline,dev]"
 
       - name: Lint with Ruff
-        run: ruff check profile_embed bhakti_agent pipelines tests scripts
+        run: ruff check profile_embed bhakti_agent bhakti_eval pipelines tests scripts
 
       - name: Run offline unit and workflow tests
         run: pytest -v
 
-      - name: Smoke-test ADK 2.0 Workflow graph import
+      - name: Smoke-test ADK 2.0 Workflow & isolated bhakti_eval boundary
         run: |
+          python -c "import sys, bhakti_eval; assert 'bhakti_agent' not in sys.modules and 'google.adk' not in sys.modules; print('bhakti_eval isolated OK')"
           python -c "from bhakti_agent import app, root_agent; print('ADK App:', app.name, '| Workflow:', root_agent.name)"

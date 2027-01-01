@@ -18,6 +18,7 @@ from profile_embed.retrieval import (
     compute_retrieval_metrics,
     paired_bootstrap_ci,
     score_verse_profile,
+    tokenize_bm25_terms,
     weighted_rrf_fuse,
 )
 
@@ -161,35 +162,42 @@ class InMemoryBM25:
         self.k1 = k1
         self.b = b
         self.uids: list[str] = []
-        self.tfs: list[Counter[str]] = []
-        self.doc_lens: list[int] = []
+        self.tfs: list[dict[str, float]] = []
+        self.doc_lens: list[float] = []
         df: Counter[str] = Counter()
 
         for v in verses:
             text = " ".join(p for p in [v.primary_translation, v.lemmas, v.raw_iast] if p)
-            toks = re.findall(r"[^\W_]+", text.lower(), flags=re.UNICODE)
-            cnt = Counter(toks)
+            tf: dict[str, float] = defaultdict(float)
+            for term, weight in tokenize_bm25_terms(text):
+                tf[term] += weight
             self.uids.append(v.uid)
-            self.tfs.append(cnt)
-            self.doc_lens.append(len(toks))
-            for tok in cnt:
-                df[tok] += 1
+            self.tfs.append(dict(tf))
+            self.doc_lens.append(sum(tf.values()))
+            for term in tf:
+                df[term] += 1
 
         n_docs = max(1, len(self.uids))
-        self.avgdl = (sum(self.doc_lens) / n_docs) if self.doc_lens else 1.0
+        total_dl = sum(self.doc_lens)
+        self.avgdl = (total_dl / n_docs) if total_dl > 0.0 else 1.0
         self.idf = {tok: math.log((n_docs - freq + 0.5) / (freq + 0.5) + 1.0) for tok, freq in df.items()}
 
     def search(self, query: str, top_k: int = 50) -> list[RetrievalHit]:
-        q_toks = re.findall(r"[^\W_]+", query.lower(), flags=re.UNICODE)
+        q_terms = tokenize_bm25_terms(query)
         scores: list[tuple[float, str]] = []
         for uid, tf, dl in zip(self.uids, self.tfs, self.doc_lens, strict=True):
             s = 0.0
-            for tok in q_toks:
-                f = tf.get(tok, 0)
-                if f == 0:
+            for term, q_weight in q_terms:
+                f = tf.get(term, 0.0)
+                if f <= 0.0:
                     continue
-                idf = self.idf.get(tok, 0.0)
-                s += idf * (f * (self.k1 + 1.0)) / (f + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl))
+                idf = self.idf.get(term, 0.0)
+                s += (
+                    q_weight
+                    * idf
+                    * (f * (self.k1 + 1.0))
+                    / (f + self.k1 * (1.0 - self.b + self.b * dl / self.avgdl))
+                )
             if s > 0.0:
                 scores.append((s, uid))
         scores.sort(reverse=True)

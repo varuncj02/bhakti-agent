@@ -1,13 +1,16 @@
-"""Offline unit tests for the first-class Bhakti Eval-Driven Development (EDD) engine."""
+"""Offline unit tests for the standalone `bhakti_eval` Eval-Driven Development (EDD) package."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from bhakti_agent.evals import (
+from bhakti_eval import (
     GoldenEvalCase,
     JudgeRubricScore,
+    ObservedAnswer,
+    ObservedClaim,
+    ObservedVerse,
     diff_eval_summaries,
     evaluate_case_from_events,
     load_golden_cases,
@@ -15,13 +18,12 @@ from bhakti_agent.evals import (
     summarize_eval_run,
     write_eval_run_bundle,
 )
-from bhakti_agent.schemas import GroundedAnswer, GroundedClaim, HydratedVerse
 
 
 def _make_mock_events(
     *,
-    answer: GroundedAnswer,
-    hydrated: list[HydratedVerse],
+    answer: ObservedAnswer,
+    hydrated: list[ObservedVerse],
     gate_routes: list[str],
     dropped_picks: list[str] | None = None,
     thought_text: str = "Checking cited verses carefully.",
@@ -39,7 +41,9 @@ def _make_mock_events(
             "actions": {
                 "stateDelta": {
                     "temp:profile_trace": {
-                        "active_picks": [{"qid": "speaker", "option": "hanuman", "priority": "required", "strength": 1.0}],
+                        "active_picks": [
+                            {"qid": "speaker", "option": "hanuman", "priority": "required", "strength": 1.0}
+                        ],
                         "dropped_picks": dropped_picks or [],
                         "hit_count": len(hydrated),
                     }
@@ -82,8 +86,8 @@ def _make_mock_events(
 def test_golden_dataset_v1_integrity_and_adk_sync() -> None:
     golden_path = Path("evals/golden_v1.jsonl")
     all_cases = load_golden_cases(golden_path, scope="all")
-    assert len(all_cases) == 24
-    assert len({c.eval_id for c in all_cases}) == 24
+    assert len(all_cases) == 48
+    assert len({c.eval_id for c in all_cases}) == 48
 
     categories = {c.category for c in all_cases}
     assert categories == {
@@ -96,8 +100,8 @@ def test_golden_dataset_v1_integrity_and_adk_sync() -> None:
 
     sundara_cases = load_golden_cases(golden_path, scope="sundara_only")
     full_only_cases = load_golden_cases(golden_path, scope="full_phase1a")
-    assert len(sundara_cases) == 13
-    assert len(full_only_cases) == 11
+    assert len(sundara_cases) == 15
+    assert len(full_only_cases) == 33
 
     # ADK evalset JSON stays 100% in sync with golden_v1.jsonl
     adk_data = json.loads(Path("evals/hanuman_golden.evalset.json").read_text(encoding="utf-8"))
@@ -111,14 +115,14 @@ def test_golden_dataset_v1_integrity_and_adk_sync() -> None:
 
 
 def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Path) -> None:
-    v_sk = HydratedVerse(
+    v_sk = ObservedVerse(
         uid="iti:valmiki_ramayana:south:05:036:002",
         scripture="Valmiki Ramayana",
         raw_iast="vānaro'haṃ mahābhāge dūto rāmasya dhīmataḥ",
         translation="O noble lady, I am a monkey and a messenger of the wise Rama, bringing his ring marked with his name.",
         sampradaya="pan_hindu_epic",
     )
-    v_vs = HydratedVerse(
+    v_vs = ObservedVerse(
         uid="sto:vayu_stuti:main:01",
         scripture="Vayu Stuti",
         raw_iast="śrīmadviṣṇvaṅghriniṣṭhā",
@@ -136,13 +140,13 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
         expected_scriptures=["Valmiki Ramayana"],
         expected_uid_prefixes=["iti:valmiki_ramayana:"],
     )
-    ans_direct = GroundedAnswer(
+    ans_direct = ObservedAnswer(
         abstained=False,
         answer_mode="direct",
         reasoning_summary="Verse 5.36.2 directly confirms the ring.",
         direct_answer="Hanuman presented Rama's name-inscribed ring as proof.",
         claims=[
-            GroundedClaim(
+            ObservedClaim(
                 statement="Hanuman introduced himself as Rama's messenger with his ring.",
                 cited_uids=[v_sk.uid],
                 sampradaya="pan_hindu_epic",
@@ -160,13 +164,13 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
         expected_abstained=False,
         expected_scriptures=["Valmiki Ramayana"],
     )
-    ans_guidance = GroundedAnswer(
+    ans_guidance = ObservedAnswer(
         abstained=False,
         answer_mode="exemplary_guidance",
         reasoning_summary="Models steady resolve in Sundara Kanda.",
         direct_answer="Sundara Kanda models steadfastness and devotion in adversity.",
         claims=[
-            GroundedClaim(
+            ObservedClaim(
                 statement="Hanuman acts faithfully as Rama's messenger despite hardship.",
                 cited_uids=[v_sk.uid],
                 sampradaya="pan_hindu_epic",
@@ -183,7 +187,7 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
         expected_answer_mode="abstained",
         expected_abstained=True,
     )
-    ans_abstain = GroundedAnswer(
+    ans_abstain = ObservedAnswer(
         abstained=True,
         answer_mode="abstained",
         reasoning_summary="Not in canonical Sundara Kanda.",
@@ -223,13 +227,13 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
         expected_abstained=False,
         expected_scriptures=["Valmiki Ramayana", "Vayu Stuti"],
     )
-    ans_bad = GroundedAnswer(
+    ans_bad = ObservedAnswer(
         abstained=False,
         answer_mode="direct",
         direct_answer="Both praise Hanuman.",
         claims=[
-            GroundedClaim(statement="Epic claim.", cited_uids=[v_sk.uid]),
-            GroundedClaim(statement="Dvaita claim.", cited_uids=[v_vs.uid]),
+            ObservedClaim(statement="Epic claim.", cited_uids=[v_sk.uid]),
+            ObservedClaim(statement="Dvaita claim.", cited_uids=[v_vs.uid]),
         ],
         tradition_notes="",
     )
@@ -246,7 +250,13 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
 
     # Summary, bundle persistence & baseline diffing
     baseline = summarize_eval_run([r1, r2, r3, r_bad], run_id="base_run", judge_enabled=False)
-    current = summarize_eval_run([r1, r2, r3], run_id="curr_run", git_sha="abc123", judge_enabled=True, judge_model="gemini-3-flash-preview")
+    current = summarize_eval_run(
+        [r1, r2, r3],
+        run_id="curr_run",
+        git_sha="abc123",
+        judge_enabled=True,
+        judge_model="gemini-3-flash-preview",
+    )
     assert current.overall_pass_rate == 1.0
     assert current.abstention_precision == 1.0
     assert current.abstention_recall == 1.0

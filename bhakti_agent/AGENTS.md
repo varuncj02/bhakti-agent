@@ -19,3 +19,4 @@
    - Every substantive claim must be supported by its cited verse(s).
 4. **Structured Schemas:** Keep `bhakti_agent/schemas.py` and `profile_embed/schemas.py` flat, free of `anyOf` unions, and **never** use `ConfigDict(extra="forbid")` (Gemini Developer API rejects `additionalProperties` inside `generation_config.response_schema`).
 5. **Fast Deploy & GCS Mount:** Deploy agent-only edits in ~1m15s with `gcloud builds submit --config cloudbuild.agent.yaml .` (mounts `gs://<PROJECT>-bhakti-data` read-only at `/mnt/data` for `bank.json` + calibrated weights).
+6. **Strict Runtime vs. Eval Boundary:** `bhakti_agent/` MUST NEVER import `bhakti_eval`. Keep `bhakti_agent/__init__.py` lazy (`__getattr__`), share verbatim Sanskrit checks via `profile_embed.verbatim`, and keep `bhakti_eval/` out of the Cloud Run serving `Dockerfile`.

@@ -185,9 +185,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install project eval dependencies
+      - name: Install lightweight bhakti-eval dependencies (zero ADK runtime deps)
         if: ${{ inputs.action == 'run-eval' }}
-        run: pip install --quiet -e .
+        run: |
+          pip install --quiet pydantic google-genai
+          pip install --quiet --no-deps -e .
 
       - name: Run Golden Eval Suite & Persist to GCS
         id: eval
@@ -217,7 +219,7 @@ jobs:
           if [[ -n "${EVAL_CATEGORY}" ]]; then
             CAT_ARG="--category ${EVAL_CATEGORY}"
           fi
-          PYTHONPATH=. python3 scripts/run_eval.py \
+          bhakti-eval \
             --golden evals/golden_v1.jsonl \
             --scope "${EVAL_SCOPE}" \
             --limit "${EVAL_LIMIT}" \
