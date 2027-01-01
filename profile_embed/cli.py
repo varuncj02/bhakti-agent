@@ -807,9 +807,6 @@ def label(
     """
     import time
 
-    if submit_only and collect:
-        raise typer.BadParameter("Pass at most one of --submit-only or --collect.")
-
     prefix = batch_prefix.strip() if (batch_prefix and batch_prefix.strip()) else sample_name
 
     bank = _load_bank(run)
