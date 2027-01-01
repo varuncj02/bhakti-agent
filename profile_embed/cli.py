@@ -1008,7 +1008,9 @@ def label(
             f"(+{total_rows} rows, {total_errors} item errors), "
             f"{running_jobs} running, {failed_jobs} failed, {missing_jobs} missing."
         )
-        return
+        if not submit_only or missing_jobs == 0:
+            return
+        existing = {(r.uid, r.qid, r.view) for r in _load_annotations(run)}
 
     # Prepare (and submit) all batches BEFORE polling so all jobs run in parallel on Gemini Batch
     client = None if dry_run else make_genai_client()
