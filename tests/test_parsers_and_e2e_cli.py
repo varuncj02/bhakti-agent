@@ -493,3 +493,83 @@ def test_cli_parse_7_adhyatma_kandas_baij_nath_and_vayu_stuti_itx(tmp_path: Path
     with pytest.raises(ValueError, match="translation coverage"):
         attach_adhyatma_translations(k2_only, {(1, 1): "Only one"})
 
+
+def test_devanagari_html_parsers_for_milestone2_texts() -> None:
+    # 1. Hanuman Chalisa Devanagari HTML with double-danda Caupai 36 and appended Arati section
+    hc_lines = ["<pre id='content'>", "<h2> श्रीहनुमान चालीसा </h2>", "दोहा"]
+    for i in range(1, 3):
+        hc_lines.append(f"श्रीगुरु चरन सरोज {i} ।")
+        hc_lines.append(f"बरनऊँ रघुबर बिमल {i} ॥")
+    hc_lines.append("चौपाई")
+    for i in range(1, 41):
+        # Simulate Caupai 36 having double danda on both lines
+        end1 = "॥" if i == 36 else "।"
+        hc_lines.append(f"जय हनुमान ज्ञान गुन {i} {end1}")
+        hc_lines.append(f"जय कपीस तिहुँ लोक {i} ॥")
+    hc_lines.extend(
+        [
+            "दोहा",
+            "पवनतनय संकट हरन मंगल मूरति रूप ।",
+            "राम लखन सीता सहित हृदय बसहु सुर भूप ॥",
+            "आरती",
+            "मंगल मूरती मारुत नंदन",
+            "सकल अमंगल मूल निकंदन",
+            "॥ सियावर रामचंद्रजी की जय॥",
+            "</pre>",
+        ]
+    )
+    hc_verses = parse_hanuman_chalisa_itx("<html><body>" + "\n".join(hc_lines) + "</body></html>")
+    assert len(hc_verses) == 43
+    assert hc_verses[0].uid == "sto:hanuman_chalisa:doha_open:01"
+    assert hc_verses[37].uid == "sto:hanuman_chalisa:caupai:36"
+    assert hc_verses[-1].uid == "sto:hanuman_chalisa:doha_close:01"
+    assert all(v.language == "awa" for v in hc_verses)
+
+    # 2. Vayu Stuti Devanagari HTML with opening Nakha Stuti, 41 main slokas, colophon, and closing Nakha/appendix
+    vs_lines = [
+        "<pre id='content'>",
+        "<h2> वायुस्तुतिः अथवा खिलवायुस्तुतिः </h2>",
+        "॥ अथ श्रीनखस्तुतिः ॥",
+        "पान्त्वस्मान् पुरुहूतवैरि बलवन्मातङ्ग माद्यद्घटा ।",
+        "प्रद्ध्वस्तध्वान्त शान्त प्रवितत मनसा भावितानाकिवृन्दैः ॥ १॥ भाविता भूरिभागैः",
+        "लक्ष्मीकान्त समन्ततोऽपिकलयन् नैवेशितुस्ते समम् ।",
+        "खद्योतोपम विस्फुलिङ्गभसिता ब्रह्मेशशक्रोत्कराः ॥ २॥",
+        "इति श्रीमदानन्दतीर्थभगवत्पादाचार्यविरचिता श्रीनृसिंहनखस्तुतिः सम्पुर्णा ।",
+        "॥ अथ श्रीहरिवायुस्तुतिः ॥",
+    ]
+    for i in range(1, 42):
+        vs_lines.append(f"श्रीमद्विष्ण्वङ्घ्रि निष्ठा श्लोक {i} ।")
+        vs_lines.append(f"त्रैलोक्याचार्य पादोज्ज्वल {i} ॥ {i}॥")
+    vs_lines.extend(
+        [
+            "इति श्रीत्रिविक्रमपण्डिताचार्य विरचितं श्रीहरिवायुस्तुतिः सम्पूर्णम् ।",
+            "॥ अथ श्री नखस्तुतिः ॥",
+            "पान्त्वस्मान् पुनरावृत्ति ॥ १॥",
+            "वायुर्भीमो भीमनादो ॥ ॥",
+            "</pre>",
+        ]
+    )
+    vs_verses = parse_vayu_stuti_text("<html><body>" + "\n".join(vs_lines) + "</body></html>")
+    assert len(vs_verses) == 43
+    assert sum(1 for v in vs_verses if v.kanda == "nakha_stuti_frame") == 2
+    assert sum(1 for v in vs_verses if v.kanda == "main_sloka") == 41
+    assert "भूरिभागैः" not in vs_verses[0].raw_devanagari
+
+    # 3. Adhyatma Ramayana Devanagari HTML
+    adh_html = """<html><body><pre id="content">
+<h2> अध्यात्मरामायणे बालकाण्डम् </h2>
+<h2>॥ प्रथमः सर्गः॥</h2>
+यः पृथिवीभरवारणाय दिविजैः सम्प्रार्थितश्चिन्मयः ।
+कीर्तिं पापहरां विधाय जगतां तं जानकीशं भजे ॥ १॥
+इति श्रीमदध्यात्मरामायणे उमामहेश्वरसंवादे बालकाण्डे प्रथमः सर्गः ॥ १॥
+<h2>॥ द्वितीयः सर्गः॥</h2>
+विश्वोद्भवस्थितिलयादिषु हेतुमेकं ।
+सीतापतिं विदिततत्त्वमहं नमामि ॥ १॥
+</pre></body></html>"""
+    adh_verses = parse_adhyatma_ramayana_itx(adh_html, kanda_num=1, kanda_name="Bala Kanda")
+    assert [v.uid for v in adh_verses] == [
+        "pur:adhyatma_ramayana:01:001:001",
+        "pur:adhyatma_ramayana:01:002:001",
+    ]
+
+

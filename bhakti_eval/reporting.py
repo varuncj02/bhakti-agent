@@ -81,6 +81,18 @@ def summarize_eval_run(
             "traj_pass_rate": round(sum(1 for r in bucket if r.trajectory.trajectory_passed) / len(bucket), 4),
         }
 
+    by_split_buckets: dict[str, list[EvalCaseResult]] = defaultdict(list)
+    for r in results:
+        by_split_buckets[r.split].append(r)
+    by_split: dict[str, dict[str, float]] = {}
+    for sp, bucket in sorted(by_split_buckets.items()):
+        by_split[sp] = {
+            "count": float(len(bucket)),
+            "overall_pass_rate": round(sum(1 for r in bucket if r.overall_passed) / len(bucket), 4),
+            "det_pass_rate": round(sum(1 for r in bucket if r.deterministic.passed) / len(bucket), 4),
+            "traj_pass_rate": round(sum(1 for r in bucket if r.trajectory.trajectory_passed) / len(bucket), 4),
+        }
+
     return EvalRunSummary(
         run_id=run_id,
         created_at=datetime.now(UTC).isoformat(),
@@ -103,6 +115,7 @@ def summarize_eval_run(
         latency_p95_s=p95,
         mean_judge_scores=mean_judge,
         by_category=by_category,
+        by_split=by_split,
     )
 
 
@@ -178,6 +191,22 @@ def render_eval_markdown_report(
         for cat, m in summary.by_category.items():
             lines.append(
                 f"| `{cat}` | {int(m['count'])} | {m['overall_pass_rate']:.1%} | "
+                f"{m['det_pass_rate']:.1%} | {m['traj_pass_rate']:.1%} |"
+            )
+
+    if summary.by_split:
+        lines.extend(
+            [
+                "",
+                "## Breakdown by Split (Anti-Overfitting Check)",
+                "",
+                "| Split | Cases | Overall | Deterministic | Trajectory |",
+                "|---|---:|---:|---:|---:|",
+            ]
+        )
+        for sp, m in summary.by_split.items():
+            lines.append(
+                f"| `{sp}` | {int(m['count'])} | {m['overall_pass_rate']:.1%} | "
                 f"{m['det_pass_rate']:.1%} | {m['traj_pass_rate']:.1%} |"
             )
 

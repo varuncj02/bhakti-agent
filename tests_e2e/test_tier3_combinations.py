@@ -495,7 +495,7 @@ class TestTier3Combinations:
         )
         assert proc.returncode == 0, proc.stderr
         synced = json.loads((tmp_path / "hanuman_golden.evalset.json").read_text(encoding="utf-8"))
-        assert len(synced["eval_cases"]) == 48
+        assert len(synced["eval_cases"]) == 100
 
     def test_f8_f10_load_all_48_golden_cases_and_evaluate_offline_with_summary(
         self, repo_root: Path, builders
@@ -505,7 +505,7 @@ class TestTier3Combinations:
         from bhakti_eval.reporting import summarize_eval_run
 
         cases = load_golden_cases(repo_root / "evals" / "golden_v1.jsonl", scope="all")
-        assert len(cases) == 48
+        assert len(cases) == 100
         results = [
             evaluate_case_from_events(
                 case,
@@ -515,9 +515,9 @@ class TestTier3Combinations:
             )
             for idx, case in enumerate(cases, start=1)
         ]
-        summary = summarize_eval_run(results, run_id="offline_48_smoke", corpus_scope="all")
-        assert summary.total_cases == 48
-        assert summary.overall_passed == 48
+        summary = summarize_eval_run(results, run_id="offline_100_smoke", corpus_scope="all")
+        assert summary.total_cases == 100
+        assert summary.overall_passed == 100
         assert summary.overall_pass_rate == pytest.approx(1.0)
         assert summary.abstention_precision == pytest.approx(1.0)
         assert summary.abstention_recall == pytest.approx(1.0)
@@ -540,7 +540,7 @@ class TestTier3Combinations:
             scope="all",
             category="sanskrit_phalashruti",
         )
-        assert len(cases) == 9
+        assert len(cases) == 18
         for case in cases:
             pass_res = evaluate_case_from_events(
                 case, builders.make_passing_events_for_golden_case(case), elapsed_s=1.2

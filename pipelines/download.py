@@ -10,11 +10,21 @@ from pathlib import Path
 
 import httpx
 
+SANSKRITDOC_GITHUB_RAW = (
+    "https://raw.githubusercontent.com/lalitaalaalitah/sanskrit-documents-dump/master/sanskritdocuments.org"
+)
+
 PHASE_1A_SOURCES: dict[str, str] = {
     "gretil_ramayana.txt": "https://gretil.sub.uni-goettingen.de/gretil/corpustei/transformations/plaintext/sa_rAmAyaNa.txt",
-    "hanuman_chalisa.itx": "https://sanskritdocuments.org/doc_z_otherlang_hindi/hanumanchalisa.itx",
-    "vayu_stuti.html": "https://sanskritdocuments.org/doc_vishhnu/vAyu_stuti.html",
-    "adhyatma_ramayana_index.html": "https://sanskritdocuments.org/doc_raama/",
+    "hanuman_chalisa.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_z_otherlang_hindi/hanuman40.html",
+    "vayu_stuti.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_vishhnu/vAyu_stuti.html",
+    "adhyatma_ramayana/01_bala_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamBal.html",
+    "adhyatma_ramayana/02_ayodhya_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamAyo.html",
+    "adhyatma_ramayana/03_aranya_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamAra.html",
+    "adhyatma_ramayana/04_kishkindha_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamkiShkindhA.html",
+    "adhyatma_ramayana/05_sundara_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamsundara.html",
+    "adhyatma_ramayana/06_yuddha_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamyuddha.html",
+    "adhyatma_ramayana/07_uttara_kanda.html": f"{SANSKRITDOC_GITHUB_RAW}/doc_raama/adhyaatmaRamuttara.html",
 }
 
 VALMIKI_NET_SUNDARA_TEMPLATE = (

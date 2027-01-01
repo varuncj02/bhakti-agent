@@ -13,9 +13,10 @@ def load_golden_cases(
     *,
     scope: str = "all",
     category: str = "",
+    split: str = "all",
     limit: int = 0,
 ) -> list[GoldenEvalCase]:
-    """Load golden cases from JSONL with optional scope, category, and limit filters."""
+    """Load golden cases from JSONL with optional scope, category, split, and limit filters."""
     cases: list[GoldenEvalCase] = []
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -25,6 +26,8 @@ def load_golden_cases(
         if scope != "all" and case.corpus_scope != scope:
             continue
         if category and case.category != category:
+            continue
+        if split != "all" and case.split != split:
             continue
         cases.append(case)
         if limit > 0 and len(cases) >= limit:

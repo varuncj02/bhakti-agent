@@ -485,7 +485,7 @@ class TestTier4Scenarios:
         from bhakti_eval.dataset import export_adk_evalset_json, load_golden_cases
 
         cases = load_golden_cases(repo_root / "evals" / "golden_v1.jsonl", scope="all")
-        assert len(cases) == 48
+        assert len(cases) == 100
 
         fresh_out = tmp_path / "fresh.evalset.json"
         export_adk_evalset_json(cases, fresh_out)

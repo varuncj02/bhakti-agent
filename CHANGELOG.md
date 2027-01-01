@@ -26,7 +26,12 @@ All notable architectural changes, bug fixes, and cloud deployment milestones fo
 
 ## Implemented Changes (Chronological)
 
-### Unreleased — BM25 Sanskrit/ASCII Folding, Milestone 2 Incremental Pipeline, Clean `bhakti_eval/` Separation & 48-Case Golden Benchset
+### 2027-01-01 — Milestone 2 Zero-Cloudflare Ingestion, Audited 93.3% Baseline & 100-Case Anti-Reward-Hacking Eval Suite
+- **Audited Live Eval Baseline (`20270101_030047_df017ac62758`):** Live `sundara_only` eval jumped **76.9% → 93.3% (14/15, +16.4%)** with **100% trajectory (15/15)**, **100% `sanskrit_phalashruti` (3/3)**, **100% `life_guidance` (3/3)**, and **100% `folklore_abstention` (4/4)** after deploying 4-layer BM25 folding + `top_n=12`. Full trace audit confirmed zero reward hacking; added `promote-baseline` action to `.github/workflows/gcp_ops.yml` to promote audited runs at \$0 cost.
+- **Zero-Cloudflare Milestone 2 Ingestion (`pipelines/download.py`, `pipelines/parse_and_align.py`, `profile_embed/cli.py`):** Wired public GitHub mirror (`lalitaalaalitah/sanskrit-documents-dump`) for *Hanumān Cālīsā* (`hanuman40.html`, 43 units), *Vāyu Stuti* (`vAyu_stuti.html`, 43 units = 2 Nakha Stuti + 41 main ślokas), and all 7 kāṇḍas of *Adhyātma Rāmāyaṇa* (4,242 ślokas across 65 sargas) — **4,328 new Milestone 2 verses** (**7,526** total Phase 1a verses), zero manual laptop uploads required.
+- **100-Case Anti-Reward-Hacking Eval Suite (`evals/golden_v1.jsonl`, `bhakti_eval/`):** Expanded benchset from 48 → **100 cases** (**20 `sundara_only` + 80 `full_phase1a`**; **72 `dev` + 28 `holdout`**) with deterministic `forbidden_uid_prefixes` (31 cases), `min_distinct_sampradayas` (10 cases), `--split` CLI filter, and `by_split` Markdown anti-overfitting reporting; synced 1:1 to `evals/hanuman_golden.evalset.json`.
+
+### 2026-12-31 — BM25 Sanskrit/ASCII Folding, Milestone 2 Incremental Pipeline, Clean `bhakti_eval/` Separation & 48-Case Golden Benchset
 - **BM25 4-Layer Sanskrit/ASCII/Phonetic Folding & `top_n=12`:** Added shared `tokenize_bm25_terms()` (`profile_embed/retrieval.py` + `profile_embed/synth.py`) indexing raw Unicode tokens, NFD ASCII-folded tokens, visarga/anusvāra/case-stem folds, and `"ph:"` phonetic folds so ASCII queries (`anirveda`, `chudamani`, `lanka`) match diacritic/inflected IAST (`anirvedaḥ`, `cūḍāmaṇiṃ`, `laṅkā`); raised `BHAKTI_RRF_TOP_N` default `8 → 12`.
 - **Milestone 2 Full Phase 1a Pipeline (`pipelines/parse_and_align.py`, `profile_embed/cli.py`, `docs/milestone2_runbook.md`):**
   - Hardened 7-kāṇḍa *Adhyātma Rāmāyaṇa* ITX parser (`ADHYATMA_KANDAS`, `resolve_adhyatma_kanda()`) and wired `01_raw/adhyatma_ramayana/*.itx` (+ optional Baij Nath `*.txt` + `vayu_stuti.itx` fallback) into `profile-embed parse`.

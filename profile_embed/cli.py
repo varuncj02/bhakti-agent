@@ -263,11 +263,13 @@ def parse(
         console.print(f"Parsed Sundara Kanda: {len(all_verses)} verses")
 
     hc_path = raw_dir / "hanuman_chalisa.itx"
+    if not hc_path.exists():
+        hc_path = raw_dir / "hanuman_chalisa.html"
     if hc_path.exists():
         try:
             hc = parse_hanuman_chalisa_itx(hc_path.read_text(encoding="utf-8", errors="ignore"))
             all_verses.extend(hc)
-            console.print(f"Parsed Hanuman Chalisa: {len(hc)} units")
+            console.print(f"Parsed Hanuman Chalisa ({hc_path.name}): {len(hc)} units")
         except ValueError as exc:
             console.print(f"[yellow]WARNING: Hanuman Chalisa parse skipped:[/yellow] {exc}")
 
@@ -285,31 +287,33 @@ def parse(
     adhyatma_verses: list[VerseRecord] = []
     adhyatma_dir = raw_dir / "adhyatma_ramayana"
     if adhyatma_dir.is_dir():
-        resolved_itx: list[tuple[int, str, Path]] = []
-        for itx_path in sorted(adhyatma_dir.glob("*.itx")):
-            resolved = resolve_adhyatma_kanda(itx_path.name)
-            if resolved is None:
-                console.print(
-                    f"[yellow]WARNING: Unresolved Adhyatma Ramayana file skipped:[/yellow] {itx_path.name}"
-                )
-                continue
-            resolved_itx.append((resolved[0], resolved[1], itx_path))
-        resolved_itx.sort(key=lambda item: (item[0], item[2].name))
+        chosen_by_kanda: dict[int, tuple[int, str, Path]] = {}
+        for pattern in ("*.itx", "*.html", "*.htm"):
+            for src_path in sorted(adhyatma_dir.glob(pattern)):
+                resolved = resolve_adhyatma_kanda(src_path.name)
+                if resolved is None:
+                    console.print(
+                        f"[yellow]WARNING: Unresolved Adhyatma Ramayana file skipped:[/yellow] {src_path.name}"
+                    )
+                    continue
+                if resolved[0] not in chosen_by_kanda:
+                    chosen_by_kanda[resolved[0]] = (resolved[0], resolved[1], src_path)
+        resolved_files = [chosen_by_kanda[k] for k in sorted(chosen_by_kanda)]
 
-        for k_num, k_name, itx_path in resolved_itx:
+        for k_num, k_name, src_path in resolved_files:
             k_verses = parse_adhyatma_ramayana_itx(
-                itx_path.read_text(encoding="utf-8", errors="ignore"),
+                src_path.read_text(encoding="utf-8", errors="ignore"),
                 kanda_num=k_num,
                 kanda_name=k_name,
             )
-            tr_path = find_adhyatma_translation_file(itx_path, k_num, adhyatma_dir)
+            tr_path = find_adhyatma_translation_file(src_path, k_num, adhyatma_dir)
             if tr_path is not None:
                 en_map = parse_baij_nath_translations(
                     tr_path.read_text(encoding="utf-8", errors="ignore")
                 )
                 cov = attach_adhyatma_translations(k_verses, en_map, min_coverage=0.0)
                 console.print(
-                    f"Parsed Adhyatma Ramayana {k_name} ({itx_path.name}): {len(k_verses)} verses "
+                    f"Parsed Adhyatma Ramayana {k_name} ({src_path.name}): {len(k_verses)} verses "
                     f"(Baij Nath EN coverage {cov:.1%} from {tr_path.name})"
                 )
                 if cov < 0.95:
@@ -319,14 +323,14 @@ def parse(
                     )
             else:
                 console.print(
-                    f"Parsed Adhyatma Ramayana {k_name} ({itx_path.name}): {len(k_verses)} verses "
+                    f"Parsed Adhyatma Ramayana {k_name} ({src_path.name}): {len(k_verses)} verses "
                     "(Sanskrit-only; no Baij Nath .txt found)"
                 )
             adhyatma_verses.extend(k_verses)
-        if resolved_itx:
+        if resolved_files:
             console.print(
                 f"Parsed Adhyatma Ramayana total: {len(adhyatma_verses)} verses "
-                f"across {len(resolved_itx)} file(s)"
+                f"across {len(resolved_files)} file(s)"
             )
 
     # Final safety guard: unique UIDs and non-empty segments across all outputs

@@ -86,8 +86,8 @@ def _make_mock_events(
 def test_golden_dataset_v1_integrity_and_adk_sync() -> None:
     golden_path = Path("evals/golden_v1.jsonl")
     all_cases = load_golden_cases(golden_path, scope="all")
-    assert len(all_cases) == 48
-    assert len({c.eval_id for c in all_cases}) == 48
+    assert len(all_cases) == 100
+    assert len({c.eval_id for c in all_cases}) == 100
 
     categories = {c.category for c in all_cases}
     assert categories == {
@@ -100,8 +100,12 @@ def test_golden_dataset_v1_integrity_and_adk_sync() -> None:
 
     sundara_cases = load_golden_cases(golden_path, scope="sundara_only")
     full_only_cases = load_golden_cases(golden_path, scope="full_phase1a")
-    assert len(sundara_cases) == 15
-    assert len(full_only_cases) == 33
+    assert len(sundara_cases) == 20
+    assert len(full_only_cases) == 80
+    dev_cases = load_golden_cases(golden_path, scope="all", split="dev")
+    holdout_cases = load_golden_cases(golden_path, scope="all", split="holdout")
+    assert len(dev_cases) == 72
+    assert len(holdout_cases) == 28
 
     # ADK evalset JSON stays 100% in sync with golden_v1.jsonl
     adk_data = json.loads(Path("evals/hanuman_golden.evalset.json").read_text(encoding="utf-8"))
@@ -271,3 +275,85 @@ def test_eval_engine_deterministic_trajectory_judge_and_bundle_diff(tmp_path: Pa
     report_text = (bundle_dir / "report.md").read_text(encoding="utf-8")
     assert "+25.0%" in report_text
     assert render_eval_markdown_report(current, [r1, r2, r3], baseline=baseline) == report_text
+
+
+def test_anti_reward_hacking_forbidden_prefix_and_min_sampradayas() -> None:
+    v_sk = ObservedVerse(
+        uid="iti:valmiki_ramayana:bori:05:036:002",
+        scripture="Valmiki Ramayana",
+        raw_iast="vānaro'haṃ mahābhāge",
+        sampradaya="pan_hindu_epic",
+    )
+    v_hc = ObservedVerse(
+        uid="sto:hanuman_chalisa:caupai:16",
+        scripture="Hanuman Chalisa",
+        raw_iast="tuma upakāra sugrīvahiṃ kīnhā",
+        sampradaya="ramanandi_tulsidas",
+    )
+
+    # 1. Forbidden UID prefix triggers deterministic failure even if expected prefix is also cited
+    c_strict = GoldenEvalCase(
+        eval_id="strict_chalisa_only",
+        category="direct_fact",
+        corpus_scope="full_phase1a",
+        split="holdout",
+        difficulty="hard",
+        query="What does the Hanuman Chalisa say about Sugriva?",
+        expected_answer_mode="direct",
+        expected_abstained=False,
+        expected_scriptures=["Hanuman Chalisa"],
+        expected_uid_prefixes=["sto:hanuman_chalisa:"],
+        forbidden_uid_prefixes=["iti:valmiki_ramayana:"],
+    )
+    ans_mixed = ObservedAnswer(
+        abstained=False,
+        answer_mode="direct",
+        direct_answer="Hanuman helped Sugriva.",
+        claims=[
+            ObservedClaim(statement="Chalisa claim.", cited_uids=[v_hc.uid]),
+            ObservedClaim(statement="Leaked epic claim.", cited_uids=[v_sk.uid]),
+        ],
+        tradition_notes="Separated.",
+    )
+    r_forbid = evaluate_case_from_events(
+        c_strict,
+        _make_mock_events(answer=ans_mixed, hydrated=[v_hc, v_sk], gate_routes=["PASS"]),
+        elapsed_s=5.0,
+    )
+    assert r_forbid.deterministic.passed is False
+    assert r_forbid.deterministic.uid_prefix_ok is False
+    assert any("forbidden UID" in f for f in r_forbid.deterministic.failures)
+
+    # 2. min_distinct_sampradayas rejects single-tradition citation on a comparative case
+    c_comp = GoldenEvalCase(
+        eval_id="compare_two_traditions",
+        category="sampradaya_compare",
+        corpus_scope="full_phase1a",
+        split="dev",
+        query="Compare Hanuman Chalisa and Valmiki.",
+        expected_answer_mode="direct",
+        expected_abstained=False,
+        expected_scriptures=["Hanuman Chalisa"],
+        min_distinct_sampradayas=2,
+    )
+    ans_one_trad = ObservedAnswer(
+        abstained=False,
+        answer_mode="direct",
+        direct_answer="Hanuman helped Sugriva.",
+        claims=[ObservedClaim(statement="Only Chalisa.", cited_uids=[v_hc.uid])],
+        tradition_notes="Ramanandi only.",
+    )
+    r_one = evaluate_case_from_events(
+        c_comp,
+        _make_mock_events(answer=ans_one_trad, hydrated=[v_hc, v_sk], gate_routes=["PASS"]),
+        elapsed_s=5.0,
+    )
+    assert r_one.deterministic.passed is False
+    assert r_one.deterministic.sampradaya_separation_ok is False
+    assert any("distinct sampradayas" in f for f in r_one.deterministic.failures)
+
+    summary = summarize_eval_run([r_forbid, r_one], run_id="split_check")
+    assert set(summary.by_split.keys()) == {"dev", "holdout"}
+    md = render_eval_markdown_report(summary, [r_forbid, r_one])
+    assert "Breakdown by Split" in md
+

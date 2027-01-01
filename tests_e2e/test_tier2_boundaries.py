@@ -974,8 +974,8 @@ class TestF10GoldenBenchmarkBoundaries:
         sk_cases = load_golden_cases(path, scope="sundara_only")
         full_cases = load_golden_cases(path, scope="full_phase1a")
 
-        assert len(sk_cases) == 15
-        assert len(full_cases) == 33
+        assert len(sk_cases) == 20
+        assert len(full_cases) == 80
         assert {c.eval_id for c in sk_cases}.isdisjoint({c.eval_id for c in full_cases})
         assert {c.eval_id for c in sk_cases} | {c.eval_id for c in full_cases} == {
             c.eval_id for c in all_cases
@@ -986,11 +986,11 @@ class TestF10GoldenBenchmarkBoundaries:
 
         path = repo_root / "evals" / "golden_v1.jsonl"
         expected = {
-            "direct_fact": 14,
-            "life_guidance": 9,
-            "sampradaya_compare": 8,
-            "sanskrit_phalashruti": 9,
-            "folklore_abstention": 8,
+            "direct_fact": 30,
+            "life_guidance": 18,
+            "sampradaya_compare": 18,
+            "sanskrit_phalashruti": 18,
+            "folklore_abstention": 16,
         }
         for cat, count in expected.items():
             assert len(load_golden_cases(path, scope="all", category=cat)) == count
@@ -1001,7 +1001,7 @@ class TestF10GoldenBenchmarkBoundaries:
 
         cases = load_golden_cases(repo_root / "evals" / "golden_v1.jsonl", scope="all")
         norm_queries = [c.query.strip().lower() for c in cases]
-        assert len(set(norm_queries)) == 48
+        assert len(set(norm_queries)) == 100
         assert all(len(q) >= 20 for q in norm_queries)
 
     def test_golden_v1_sundara_only_cases_never_require_non_sundara_scriptures(
@@ -1028,7 +1028,7 @@ class TestF10GoldenBenchmarkBoundaries:
             scope="all",
             category="sampradaya_compare",
         )
-        assert len(comp_cases) == 8
+        assert len(comp_cases) == 18
         for c in comp_cases:
             assert c.corpus_scope == "full_phase1a"
             assert len(c.expected_scriptures) >= 1

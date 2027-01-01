@@ -128,6 +128,13 @@ def evaluate_deterministic(
             if missing_pre:
                 uid_prefix_ok = False
                 failures.append(f"missing expected UID prefix(es) in citations: {missing_pre}")
+        if case.forbidden_uid_prefixes:
+            bad_pre = [
+                u for u in cited_uids if any(u.startswith(p) for p in case.forbidden_uid_prefixes)
+            ]
+            if bad_pre:
+                uid_prefix_ok = False
+                failures.append(f"cited forbidden UID(s) outside requested scripture: {bad_pre[:3]}")
 
     verbatim_errs: list[str] = []
     if hydrated_verses and not structured.abstained:
@@ -144,6 +151,16 @@ def evaluate_deterministic(
         sampradaya_separation_ok = False
         failures.append(
             f"multi-sampradaya citations ({sorted(cited_traditions)}) without tradition_notes separation"
+        )
+    if (
+        not case.expected_abstained
+        and case.min_distinct_sampradayas > 0
+        and by_uid
+        and len(cited_traditions) < case.min_distinct_sampradayas
+    ):
+        sampradaya_separation_ok = False
+        failures.append(
+            f"expected >= {case.min_distinct_sampradayas} distinct sampradayas, got {len(cited_traditions)}: {sorted(cited_traditions)}"
         )
 
     unindexed_drops = [d for d in trajectory.dropped_picks if "unindexed_dimension" in d]
@@ -200,6 +217,8 @@ def evaluate_case_from_events(
         eval_id=case.eval_id,
         category=case.category,
         corpus_scope=case.corpus_scope,
+        split=case.split,
+        difficulty=case.difficulty,
         query=case.query,
         session_id=session_id,
         elapsed_s=round(elapsed_s, 2),

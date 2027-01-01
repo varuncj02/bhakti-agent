@@ -1149,7 +1149,7 @@ class TestF8BhaktiEvalSeparation:
         out_file = tmp_path / "hanuman_golden.evalset.json"
         assert out_file.exists()
         data = json.loads(out_file.read_text(encoding="utf-8"))
-        assert len(data["eval_cases"]) == 48
+        assert len(data["eval_cases"]) == 100
 
 
 # ===========================================================================
@@ -1210,9 +1210,9 @@ class TestF10GoldenBenchmark48:
         from bhakti_eval.dataset import load_golden_cases
 
         cases = load_golden_cases(repo_root / "evals" / "golden_v1.jsonl", scope="all")
-        assert len(cases) == 48
+        assert len(cases) == 100
         ids = [c.eval_id for c in cases]
-        assert len(set(ids)) == 48
+        assert len(set(ids)) == 100
         for c in cases:
             assert c.query.strip()
             assert len(c.must_cover) >= 1
@@ -1237,13 +1237,13 @@ class TestF10GoldenBenchmark48:
         cases = load_golden_cases(repo_root / "evals" / "golden_v1.jsonl", scope="all")
         scope_counts = Counter(c.corpus_scope for c in cases)
         cat_counts = Counter(c.category for c in cases)
-        assert scope_counts == {"sundara_only": 15, "full_phase1a": 33}
+        assert scope_counts == {"sundara_only": 20, "full_phase1a": 80}
         assert cat_counts == {
-            "direct_fact": 14,
-            "life_guidance": 9,
-            "sampradaya_compare": 8,
-            "sanskrit_phalashruti": 9,
-            "folklore_abstention": 8,
+            "direct_fact": 30,
+            "life_guidance": 18,
+            "sampradaya_compare": 18,
+            "sanskrit_phalashruti": 18,
+            "folklore_abstention": 16,
         }
 
     def test_golden_v1_covers_all_four_phase1a_scriptures_and_uid_prefixes(
@@ -1294,7 +1294,7 @@ class TestF10GoldenBenchmark48:
             (repo_root / "evals" / "hanuman_golden.evalset.json").read_text(encoding="utf-8")
         )
         adk_cases = evalset["eval_cases"]
-        assert len(adk_cases) == 48
+        assert len(adk_cases) == 100
         assert [ec["eval_id"] for ec in adk_cases] == [c.eval_id for c in cases]
         for ec, c in zip(adk_cases, cases, strict=True):
             conv = ec["conversation"][0]

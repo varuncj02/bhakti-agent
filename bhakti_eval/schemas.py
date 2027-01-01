@@ -19,17 +19,25 @@ EvalCategory = Literal[
 CorpusScope = Literal["sundara_only", "full_phase1a"]
 
 
+EvalSplit = Literal["dev", "holdout"]
+EvalDifficulty = Literal["core", "hard", "adversarial"]
+
+
 class GoldenEvalCase(BaseModel):
     """Single golden test case with deterministic, trajectory, and judge expectations."""
 
     eval_id: str
     category: EvalCategory
     corpus_scope: CorpusScope = "sundara_only"
+    split: EvalSplit = "dev"
+    difficulty: EvalDifficulty = "core"
     query: str
     expected_answer_mode: AnswerMode
     expected_abstained: bool
     expected_scriptures: list[str] = Field(default_factory=list)
     expected_uid_prefixes: list[str] = Field(default_factory=list)
+    forbidden_uid_prefixes: list[str] = Field(default_factory=list)
+    min_distinct_sampradayas: int = 0
     must_cover: list[str] = Field(default_factory=list)
     must_not_claim: list[str] = Field(default_factory=list)
     reference_answer: str = ""
@@ -110,6 +118,8 @@ class EvalCaseResult(BaseModel):
     eval_id: str
     category: EvalCategory
     corpus_scope: CorpusScope
+    split: EvalSplit = "dev"
+    difficulty: EvalDifficulty = "core"
     query: str
     session_id: str = ""
     elapsed_s: float = 0.0
@@ -150,6 +160,7 @@ class EvalRunSummary(BaseModel):
     latency_p95_s: float = 0.0
     mean_judge_scores: dict[str, float] = Field(default_factory=dict)
     by_category: dict[str, dict[str, float]] = Field(default_factory=dict)
+    by_split: dict[str, dict[str, float]] = Field(default_factory=dict)
 
 
 JudgeFn = Callable[[GoldenEvalCase, ObservedAnswer, list[ObservedVerse], str], JudgeRubricScore]

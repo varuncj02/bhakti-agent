@@ -338,18 +338,31 @@ def _parse_adhyatma_sarga_header(line: str) -> int | None:
     return None
 
 
+def _extract_sanskritdoc_body(raw_text: str) -> str:
+    """Extract main text body from either a sanskritdocuments.org HTML file or an ITX file."""
+    lower = raw_text.lower()
+    if "<html" in lower or "<pre" in lower:
+        soup = BeautifulSoup(raw_text, "lxml")
+        pre = soup.find("pre", id="content") or soup.find("pre")
+        if pre is not None:
+            return pre.get_text("\n")
+        return soup.get_text("\n")
+    body = raw_text
+    if "\\begin{document}" in body:
+        body = body.split("\\begin{document}", 1)[1]
+    if "\\end{document}" in body:
+        body = body.split("\\end{document}", 1)[0]
+    return body
+
+
 def parse_adhyatma_ramayana_itx(
     raw_itx: str,
     *,
     kanda_num: int,
     kanda_name: str,
 ) -> list[VerseRecord]:
-    """Parse one Adhyatma Ramayana Kanda ITX file into canonical VerseRecords."""
-    body = raw_itx
-    if "\\begin{document}" in body:
-        body = body.split("\\begin{document}", 1)[1]
-    if "\\end{document}" in body:
-        body = body.split("\\end{document}", 1)[0]
+    """Parse one Adhyatma Ramayana Kanda ITX or HTML file into canonical VerseRecords."""
+    body = _extract_sanskritdoc_body(raw_itx)
 
     raw_lines = body.splitlines()
     verses: list[VerseRecord] = []
@@ -585,36 +598,48 @@ def attach_adhyatma_translations(
 # 4. Hanuman Chalisa (Awadhi, exactly 43 units: 2 opening dohas + 40 caupais + 1 closing doha)
 # ---------------------------------------------------------------------------
 def parse_hanuman_chalisa_itx(raw_itx: str) -> list[VerseRecord]:
-    """Parse Hanuman Chalisa ITX into exactly 43 Awadhi units (`language='awa'`)."""
-    body = raw_itx
-    if "\\begin{document}" in body:
-        body = body.split("\\begin{document}", 1)[1]
-    if "\\end{document}" in body:
-        body = body.split("\\end{document}", 1)[0]
-    lines = [
-        ln.strip()
-        for ln in body.splitlines()
-        if ln.strip()
-        and not ln.strip().startswith(("%", "\\", "#"))
-        and not re.match(r"^(?:dohA|chaupAI|caupAI|shrI\s+hanumAna\s+chAlIsA|iti)\b", ln.strip(), re.IGNORECASE)
-    ]
+    """Parse Hanuman Chalisa ITX or Devanagari HTML into exactly 43 Awadhi units (`language='awa'`)."""
+    body = _extract_sanskritdoc_body(raw_itx)
+    lines: list[str] = []
+    for raw_ln in body.splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith(("%", "\\", "#")) or _ITX_META_LINE_RE.match(ln):
+            continue
+        # Stop cleanly before appended Hanuman Arati / concluding jayakara in sanskritdocuments HTML
+        if re.match(r"^(?:आरती|AratI|aaratI)(?:\s|$|[:।॥])", ln, re.IGNORECASE):
+            break
+        if re.search(r"सियावर\s+रामचंद्र|siyAvara\s+rAmachandra", ln, re.IGNORECASE):
+            break
+        if re.match(
+            r"^(?:dohA|chaupAI|caupAI|shrI\s*hanumAna\s*chAlIsA|iti|"
+            r"दोहा|चौपाई|श्री\s*हनुमान\s*चालीसा)(?:\s|$|[:।॥])",
+            ln,
+            re.IGNORECASE,
+        ):
+            continue
+        lines.append(ln)
 
-    # Group lines terminated by `||` (or pair every 2 lines when dandas are omitted)
+    # Group couplets cleanly: 86 lines -> exact 43 couplet pairs (handles Caupai 36 double-danda);
+    # otherwise fall back to danda-or-pair grouping for ITRANS fixtures.
     units_raw: list[str] = []
-    buf: list[str] = []
-    for ln in lines:
-        buf.append(ln)
-        if "||" in ln or "॥" in ln or len(buf) == 2:
+    if len(lines) == 86:
+        for i in range(0, 86, 2):
+            units_raw.append(f"{lines[i]} {lines[i + 1]}")
+    else:
+        buf: list[str] = []
+        for ln in lines:
+            buf.append(ln)
+            if "||" in ln or "॥" in ln or len(buf) == 2:
+                units_raw.append(" ".join(buf))
+                buf = []
+        if buf:
             units_raw.append(" ".join(buf))
-            buf = []
-    if buf:
-        units_raw.append(" ".join(buf))
 
     if len(units_raw) != 43:
         raise ValueError(f"Expected exactly 43 Hanuman Chalisa units, parsed {len(units_raw)}")
 
     verses: list[VerseRecord] = []
-    for idx, itrans_u in enumerate(units_raw, start=1):
+    for idx, raw_u in enumerate(units_raw, start=1):
         if idx <= 2:
             section, ep = "opening_doha", "chalisa-opening"
             uid = f"sto:hanuman_chalisa:doha_open:{idx:02d}"
@@ -627,7 +652,12 @@ def parse_hanuman_chalisa_itx(raw_itx: str) -> list[VerseRecord]:
             section, ep = "closing_doha", "chalisa-closing"
             uid = "sto:hanuman_chalisa:doha_close:01"
 
-        dev, iast, slp1 = itrans_to_scripts(itrans_u)
+        if _has_devanagari_letters(raw_u):
+            dev = normalize_nfc(raw_u)
+            iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
+            slp1 = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.SLP1))
+        else:
+            dev, iast, slp1 = itrans_to_scripts(raw_u)
         verses.append(
             VerseRecord(
                 uid=uid,
@@ -653,34 +683,49 @@ def parse_hanuman_chalisa_itx(raw_itx: str) -> list[VerseRecord]:
 # ---------------------------------------------------------------------------
 def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
     """Parse Vayu Stuti ITRANS/HTML into 41 main slokas plus tagged Nakha Stuti framing units."""
-    if "<html" in raw_text.lower():
-        soup = BeautifulSoup(raw_text, "lxml")
-        pre = soup.find("pre")
-        text = pre.get_text("\n") if pre else soup.get_text("\n")
-    else:
-        text = raw_text
-        if "\\begin{document}" in text:
-            text = text.split("\\begin{document}", 1)[1]
-        if "\\end{document}" in text:
-            text = text.split("\\end{document}", 1)[0]
-    verse_end_re = re.compile(r"(?:\|\||॥)\s*([0-9०-९]+)?\s*(?:\|\||॥)?")
-    nakha_re = re.compile(r"nakha\s*stuti|pAntvasmAn", re.IGNORECASE)
+    text = _extract_sanskritdoc_body(raw_text)
+    verse_end_re = re.compile(r"(?:\|\||॥)\s*([0-9०-९]+)?\s*(?:\|\||॥)?.*$")
+    nakha_start_re = re.compile(r"nakha\s*stuti|नखस्तुति|pAntvasmAn|पान्त्वस्मान्", re.IGNORECASE)
+    main_start_re = re.compile(
+        r"vAyu\s*stuti\s*(?:prArambha|main)|अथ\s+श्री\s*हरिवायुस्तुति|अथ\s+श्री\s*वायुस्तुति",
+        re.IGNORECASE,
+    )
+    title_or_colophon_re = re.compile(
+        r"(?:अथ\s+श्री|इति\s+श्री|सम्पुर्ण|सम्पूर्ण|वायुस्तुतिः\s+अथवा|खिलवायुस्तुति|"
+        r"श्रीहरिवायुस्तुतिः\s*॥|श्रीनृसिंहनखस्तुतिः|त्रिविक्रमपण्डित|मदानन्दतीर्थ.*विरचित)",
+        re.IGNORECASE,
+    )
 
     blocks: list[tuple[str, bool]] = []
     buf: list[str] = []
     in_nakha = False
+    main_count = 0
     for raw_line in text.splitlines():
         ln = raw_line.strip()
         if not ln or ln.startswith(("%", "\\", "#")) or _ITX_META_LINE_RE.match(ln):
             continue
-        if nakha_re.search(ln):
-            in_nakha = True
-        if re.search(r"vAyu\s*stuti\s*(?:prArambha|main)", ln, re.IGNORECASE):
+        if main_start_re.search(ln):
             in_nakha = False
+            buf = []
             continue
+        # Stop cleanly once all 41 canonical Vayu Stuti slokas are collected and colophon begins
+        if main_count >= 41 and (title_or_colophon_re.search(ln) or nakha_start_re.search(ln)):
+            break
+        if title_or_colophon_re.search(ln):
+            if nakha_start_re.search(ln) and main_count == 0:
+                in_nakha = True
+            buf = []
+            continue
+        if nakha_start_re.search(ln) and main_count == 0:
+            in_nakha = True
+            # If the line itself is a pure heading without verse text, skip it
+            if "पान्त्वस्मान्" not in ln and "pAntvasmAn" not in ln:
+                continue
         buf.append(ln)
         if "||" in ln or "॥" in ln:
             blocks.append((" ".join(buf), in_nakha))
+            if not in_nakha:
+                main_count += 1
             buf = []
             if in_nakha and len(blocks) == 2:
                 in_nakha = False
@@ -689,8 +734,13 @@ def parse_vayu_stuti_text(raw_text: str) -> list[VerseRecord]:
     main_idx = 0
     frame_idx = 0
     for block_text, is_frame in blocks:
-        cleaned = verse_end_re.sub(" ||", block_text)
-        dev, iast, slp1 = itrans_to_scripts(cleaned)
+        cleaned = verse_end_re.sub(" ||", block_text).strip()
+        if _has_devanagari_letters(cleaned):
+            dev = normalize_nfc(cleaned)
+            iast = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.IAST))
+            slp1 = normalize_nfc(transliterate(dev, sanscript.DEVANAGARI, sanscript.SLP1))
+        else:
+            dev, iast, slp1 = itrans_to_scripts(cleaned)
         if is_frame:
             frame_idx += 1
             uid = f"sto:vayu_stuti:nakha_stuti:{frame_idx:02d}"
@@ -952,6 +1002,8 @@ if __name__ == "__main__":
             all_verses.extend(bori)
 
     hc_path = raw_dir / "hanuman_chalisa.itx"
+    if not hc_path.exists():
+        hc_path = raw_dir / "hanuman_chalisa.html"
     if hc_path.exists():
         all_verses.extend(parse_hanuman_chalisa_itx(hc_path.read_text(encoding="utf-8", errors="ignore")))
 
@@ -969,23 +1021,26 @@ if __name__ == "__main__":
 
     adhyatma_dir = raw_dir / "adhyatma_ramayana"
     if adhyatma_dir.is_dir():
-        resolved_itx: list[tuple[int, str, Path]] = []
-        for itx_path in sorted(adhyatma_dir.glob("*.itx")):
-            resolved = resolve_adhyatma_kanda(itx_path.name)
-            if resolved is None:
-                print(f"WARNING: Unresolved Adhyatma Ramayana file skipped: {itx_path.name}")
-                continue
-            resolved_itx.append((resolved[0], resolved[1], itx_path))
-        resolved_itx.sort(key=lambda item: (item[0], item[2].name))
+        # Prefer .itx over .html if both exist for the same kanda
+        chosen_by_kanda: dict[int, tuple[int, str, Path]] = {}
+        for pattern in ("*.itx", "*.html", "*.htm"):
+            for src_path in sorted(adhyatma_dir.glob(pattern)):
+                resolved = resolve_adhyatma_kanda(src_path.name)
+                if resolved is None:
+                    print(f"WARNING: Unresolved Adhyatma Ramayana file skipped: {src_path.name}")
+                    continue
+                if resolved[0] not in chosen_by_kanda:
+                    chosen_by_kanda[resolved[0]] = (resolved[0], resolved[1], src_path)
+        resolved_files = [chosen_by_kanda[k] for k in sorted(chosen_by_kanda)]
 
         adhyatma_verses: list[VerseRecord] = []
-        for k_num, k_name, itx_path in resolved_itx:
+        for k_num, k_name, src_path in resolved_files:
             k_verses = parse_adhyatma_ramayana_itx(
-                itx_path.read_text(encoding="utf-8", errors="ignore"),
+                src_path.read_text(encoding="utf-8", errors="ignore"),
                 kanda_num=k_num,
                 kanda_name=k_name,
             )
-            tr_path = find_adhyatma_translation_file(itx_path, k_num, adhyatma_dir)
+            tr_path = find_adhyatma_translation_file(src_path, k_num, adhyatma_dir)
             if tr_path is not None:
                 en_map = parse_baij_nath_translations(tr_path.read_text(encoding="utf-8", errors="ignore"))
                 cov = attach_adhyatma_translations(k_verses, en_map, min_coverage=0.0)

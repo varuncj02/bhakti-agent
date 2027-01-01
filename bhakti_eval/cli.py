@@ -29,6 +29,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run Bhakti Agent golden evaluation suite.")
     p.add_argument("--golden", type=Path, default=Path("evals/golden_v1.jsonl"))
     p.add_argument("--scope", choices=["all", "sundara_only", "full_phase1a"], default="sundara_only")
+    p.add_argument("--split", choices=["all", "dev", "holdout"], default="all", help="Optional dev/holdout split filter.")
     p.add_argument("--category", default="", help="Optional single category filter.")
     p.add_argument("--limit", type=int, default=0, help="Max number of cases (0 = all matching).")
     p.add_argument("--judge", action="store_true", help="Enable Gemini LLM-as-a-Judge autorater.")
@@ -66,9 +67,18 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: Set BHAKTI_SERVICE_URL and CLOUD_RUN_ID_TOKEN.", file=sys.stderr)
         return 2
 
-    cases = load_golden_cases(args.golden, scope=args.scope, category=args.category, limit=args.limit)
+    cases = load_golden_cases(
+        args.golden,
+        scope=args.scope,
+        category=args.category,
+        split=args.split,
+        limit=args.limit,
+    )
     if not cases:
-        print(f"No golden cases matched scope={args.scope!r} category={args.category!r}.", file=sys.stderr)
+        print(
+            f"No golden cases matched scope={args.scope!r} split={args.split!r} category={args.category!r}.",
+            file=sys.stderr,
+        )
         return 2
 
     git_sha = os.environ.get("GITHUB_SHA", "").strip()[:12]

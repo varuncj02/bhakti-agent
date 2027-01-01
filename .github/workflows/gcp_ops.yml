@@ -15,6 +15,7 @@ on:
           - run-pipeline
           - test-agent
           - run-eval
+          - promote-baseline
           - inspect-gcs
       pipeline_args:
         description: "For run-pipeline: pipe-delimited CLI args (e.g. cost|--run|/mnt/data/runs/p1a)"
@@ -250,3 +251,14 @@ jobs:
           else
             gcloud storage cat "${URI}" | head -n 200
           fi
+
+      - name: Promote audited eval run to latest_baseline.json
+        if: ${{ inputs.action == 'promote-baseline' }}
+        env:
+          BASELINE_RUN_ID: ${{ inputs.gcs_path }}
+        run: |
+          SRC="gs://${GCP_PROJECT_ID}-bhakti-data/eval_runs/${BASELINE_RUN_ID}/summary.json"
+          DST="gs://${GCP_PROJECT_ID}-bhakti-data/eval_runs/latest_baseline.json"
+          gcloud storage cat "${SRC}" | head -n 40
+          gcloud storage cp "${SRC}" "${DST}"
+          echo "Promoted ${SRC} -> ${DST}"
