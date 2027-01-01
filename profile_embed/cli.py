@@ -1958,23 +1958,46 @@ def index(
     run: Annotated[Path, typer.Option("--run")],
     url: Annotated[str, typer.Option("--url")] = "",
     collection: Annotated[str, typer.Option("--collection")] = "bhakti_verses_v1",
+    sample_name: Annotated[
+        str,
+        typer.Option("--sample", help="Optional frozen sample name (e.g. milestone2) to upsert only those verses."),
+    ] = "",
+    incremental: Annotated[
+        bool,
+        typer.Option(
+            "--incremental/--full",
+            help="Skip unchanged verses using index_manifest.json content hashes (use --full to force re-upsert).",
+        ),
+    ] = True,
 ) -> None:
-    """Step 24: Index verse profile & BM25 sparse vectors into Qdrant Cloud."""
+    """Step 24: Index verse profile & BM25 sparse vectors into Qdrant Cloud (incremental by default)."""
     from qdrant_client import QdrantClient
 
+    only_uids: set[str] | None = None
+    if sample_name:
+        only_uids = set(json.loads((run / "samples" / f"{sample_name}.json").read_text(encoding="utf-8")))
     client = QdrantClient(
         url=url or os.environ["QDRANT_URL"],
         api_key=os.getenv("QDRANT_API_KEY"),
         timeout=60,
     )
+    verses = _load_verses(run)
+    manifest_path = run / "index_manifest.json"
     n = index_verses_to_qdrant(
         client=client,
         collection_name=collection,
         bank=_load_bank(run),
-        verses=_load_verses(run),
+        verses=verses,
         posteriors_by_uid=_load_posteriors_by_uid(run),
+        manifest_path=manifest_path,
+        incremental=incremental,
+        only_uids=only_uids,
     )
-    console.print(f"[green]Indexed {n} verses[/green] into Qdrant collection `{collection}`.")
+    total_considered = len(only_uids) if only_uids is not None else len(verses)
+    skipped = max(0, total_considered - n)
+    console.print(
+        f"[green]Indexed {n} verses[/green] (skipped {skipped} unchanged) into Qdrant collection `{collection}`."
+    )
 
 
 @app.command()

@@ -463,3 +463,66 @@ def test_fuse_and_hydrate_default_top_n_12_and_env_override(monkeypatch) -> None
     monkeypatch.setenv("BHAKTI_RRF_TOP_N", "15")
     ev_large = rn.fuse_and_hydrate(ctx, node_input)
     assert len(ev_large.output.verses) == 15
+
+
+def test_incremental_qdrant_indexing_skips_unchanged_verses(tmp_path) -> None:
+    from profile_embed.retrieval import index_verses_to_qdrant
+
+    class _FakeQdrant:
+        def __init__(self) -> None:
+            self.upserted: list[str] = []
+
+        def collection_exists(self, _name: str) -> bool:
+            return True
+
+        def upsert(self, collection_name: str, points: list) -> None:
+            for pt in points:
+                self.upserted.append(pt.payload["uid"])
+
+    bank = build_seed_bank()
+    v1 = VerseRecord(uid="u1", scripture="Valmiki Ramayana", raw_iast="anirvedaḥ śriyo mūlam", segments=["a"])
+    v2 = VerseRecord(uid="u2", scripture="Hanuman Chalisa", raw_iast="jaya hanumāna", segments=["b"])
+    posts = {"u1": {"speaker": {"hanuman": 0.9}}, "u2": {"speaker": {"narrator": 0.9}}}
+    manifest = tmp_path / "index_manifest.json"
+    client = _FakeQdrant()
+
+    # 1. Initial index upserts both verses and writes manifest
+    n1 = index_verses_to_qdrant(
+        client=client, collection_name="test", bank=bank, verses=[v1, v2], posteriors_by_uid=posts, manifest_path=manifest
+    )
+    assert n1 == 2
+    assert client.upserted == ["u1", "u2"]
+    assert manifest.exists()
+
+    # 2. Second incremental run with zero changes is a 0-write no-op
+    client.upserted.clear()
+    n2 = index_verses_to_qdrant(
+        client=client, collection_name="test", bank=bank, verses=[v1, v2], posteriors_by_uid=posts, manifest_path=manifest
+    )
+    assert n2 == 0
+    assert client.upserted == []
+
+    # 3. Appending a new verse v3 only upserts v3 (never touches u1 or u2)
+    v3 = VerseRecord(uid="u3", scripture="Vayu Stuti", raw_iast="śrīmadviṣṇvaṅghri", segments=["c"])
+    posts["u3"] = {"speaker": {"narrator": 0.95}}
+    n3 = index_verses_to_qdrant(
+        client=client, collection_name="test", bank=bank, verses=[v1, v2, v3], posteriors_by_uid=posts, manifest_path=manifest
+    )
+    assert n3 == 1
+    assert client.upserted == ["u3"]
+
+    # 4. --full (incremental=False) forces full re-upsert; only_uids scopes cleanly
+    client.upserted.clear()
+    n4 = index_verses_to_qdrant(
+        client=client,
+        collection_name="test",
+        bank=bank,
+        verses=[v1, v2, v3],
+        posteriors_by_uid=posts,
+        manifest_path=manifest,
+        incremental=False,
+        only_uids={"u2"},
+    )
+    assert n4 == 1
+    assert client.upserted == ["u2"]
+

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -530,6 +532,29 @@ def _upsert_with_retry(
             time.sleep(base_delay_s * (2 ** (attempt - 1)))
 
 
+def _verse_index_fingerprint(
+    p_idx: list[int],
+    p_val: list[float],
+    b_idx: list[int],
+    b_val: list[float],
+    payload: dict[str, Any],
+) -> str:
+    """Deterministic SHA-256 fingerprint of a verse's sparse vectors and Qdrant payload."""
+    blob = json.dumps(
+        {
+            "p_i": p_idx,
+            "p_v": p_val,
+            "b_i": b_idx,
+            "b_v": b_val,
+            "payload": payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
 def index_verses_to_qdrant(
     *,
     client: Any,
@@ -538,22 +563,58 @@ def index_verses_to_qdrant(
     verses: list[VerseRecord],
     posteriors_by_uid: dict[str, dict[str, dict[str, float]]],
     batch_size: int = 64,
+    manifest_path: Path | None = None,
+    incremental: bool = True,
+    only_uids: set[str] | None = None,
 ) -> int:
-    """Upsert verse profile + BM25 sparse vectors and compact filterable payloads into Qdrant."""
+    """Upsert verse profile + BM25 sparse vectors and compact filterable payloads into Qdrant.
+
+    When `incremental=True` and `manifest_path` is provided, verses whose sparse vectors and
+    payload match their previously indexed SHA-256 fingerprint are skipped (zero redundant
+    writes). Qdrant computes BM25 IDF dynamically server-side, so old points stay valid when
+    new scriptures are appended.
+    """
     import uuid
 
     from qdrant_client import models
 
     ensure_qdrant_collection(client, collection_name)
+    prior_hashes: dict[str, str] = {}
+    if manifest_path is not None and manifest_path.exists():
+        try:
+            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(raw_manifest, dict):
+                prior_hashes = {str(k): str(v) for k, v in raw_manifest.items()}
+        except Exception:  # noqa: BLE001
+            prior_hashes = {}
+
+    target_verses = [v for v in verses if only_uids is None or v.uid in only_uids]
+    updated_hashes = dict(prior_hashes)
     points: list[Any] = []
+    pending_hashes: list[tuple[str, str]] = []
     total = 0
-    for v in verses:
+
+    for v in target_verses:
         v_post = posteriors_by_uid.get(v.uid, {})
         p_idx, p_val = verse_sparse_vector(bank, v_post)
         bm25_text = " ".join(
             part for part in [v.primary_translation, v.lemmas, v.raw_iast] if part
         )
         b_idx, b_val = build_bm25_sparse(bm25_text)
+        payload = {
+            "uid": v.uid,
+            "scripture": v.scripture,
+            "kanda": v.kanda,
+            "sarga": str(v.sarga),
+            "sampradaya": v.sampradaya,
+            "canon_layer": v.canon_layer,
+            "episode_id": v.episode_id,
+            "posteriors": _compact_posteriors(v_post),
+        }
+        fp = _verse_index_fingerprint(p_idx, p_val, b_idx, b_val, payload)
+        if incremental and prior_hashes.get(v.uid) == fp:
+            continue
+
         point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, v.uid))
         points.append(
             models.PointStruct(
@@ -562,25 +623,29 @@ def index_verses_to_qdrant(
                     "profile": models.SparseVector(indices=p_idx, values=p_val),
                     "bm25": models.SparseVector(indices=b_idx, values=b_val),
                 },
-                payload={
-                    "uid": v.uid,
-                    "scripture": v.scripture,
-                    "kanda": v.kanda,
-                    "sarga": str(v.sarga),
-                    "sampradaya": v.sampradaya,
-                    "canon_layer": v.canon_layer,
-                    "episode_id": v.episode_id,
-                    "posteriors": _compact_posteriors(v_post),
-                },
+                payload=payload,
             )
         )
+        pending_hashes.append((v.uid, fp))
         if len(points) >= batch_size:
             _upsert_with_retry(client, collection_name, points)
+            for uid, h in pending_hashes:
+                updated_hashes[uid] = h
             total += len(points)
             points = []
+            pending_hashes = []
     if points:
         _upsert_with_retry(client, collection_name, points)
+        for uid, h in pending_hashes:
+            updated_hashes[uid] = h
         total += len(points)
+
+    if manifest_path is not None and (total > 0 or not manifest_path.exists()):
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = manifest_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(updated_hashes, sort_keys=True), encoding="utf-8")
+        tmp_path.replace(manifest_path)
+
     return total
 
 
