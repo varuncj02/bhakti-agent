@@ -398,7 +398,39 @@ def write_batch_jsonl(
 
 
 _TERMINAL_OK = {"JOB_STATE_SUCCEEDED", "SUCCEEDED"}
-_TERMINAL_BAD = {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED", "FAILED", "CANCELLED"}
+_TERMINAL_BAD = {
+    "JOB_STATE_FAILED",
+    "JOB_STATE_CANCELLED",
+    "JOB_STATE_EXPIRED",
+    "FAILED",
+    "CANCELLED",
+    "EXPIRED",
+}
+
+
+def is_terminal_bad_state(state_str: str) -> bool:
+    """Return True if a batch state string represents a failed, cancelled, or expired job."""
+    return any(s in str(state_str) for s in _TERMINAL_BAD)
+
+
+def cancel_batch_job(
+    *,
+    state_path: Path,
+    client: Any | None = None,
+) -> dict[str, Any]:
+    """Cancel a stuck Gemini Batch job and record `JOB_STATE_CANCELLED` in its checkpoint."""
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    job_name = state.get("job_name", "")
+    api_client = client or make_genai_client()
+    if job_name and hasattr(api_client, "batches") and hasattr(api_client.batches, "cancel"):
+        try:
+            api_client.batches.cancel(name=job_name)
+        except Exception:  # noqa: BLE001, S110 - job may already be cancelled/expired server-side
+            pass
+    state["state"] = "JOB_STATE_CANCELLED"
+    state["cancelled_at"] = datetime.now(UTC).isoformat()
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    return state
 
 
 def submit_batch_async(

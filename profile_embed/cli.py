@@ -31,7 +31,9 @@ from profile_embed.llm_gemini import (
     DEFAULT_VIEWS,
     VOTING_VIEWS,
     CostLedger,
+    cancel_batch_job,
     generate_structured_sync,
+    is_terminal_bad_state,
     make_genai_client,
     mark_batch_ingested,
     poll_batch_once,
@@ -797,6 +799,18 @@ def label(
         str | None,
         typer.Option("--batch-prefix", help="Override batch job filename prefix (defaults to --sample)"),
     ] = None,
+    cancel_stale_hours: Annotated[
+        float,
+        typer.Option("--cancel-stale-hours", help="During --collect, cancel RUNNING jobs older than N hours (0=off)."),
+    ] = 0.0,
+    retry_failed: Annotated[
+        bool,
+        typer.Option("--retry-failed", help="During submit, replace FAILED/CANCELLED/EXPIRED checkpoints cleanly."),
+    ] = False,
+    max_concurrent_per_model: Annotated[
+        int,
+        typer.Option("--max-concurrent-per-model", help="Cap active submitted batches per model (0=unlimited)."),
+    ] = 0,
 ) -> None:
     """Steps 6, 10, 12, 14, 20: Prepare, submit, and collect resumable Gemini Batch labeling jobs.
 
@@ -977,8 +991,28 @@ def label(
                 missing_jobs += 1
                 console.print(f"[dim]MISSING[/dim] {req_path.name} (not submitted)")
             elif status == "running":
-                running_jobs += 1
-                console.print(f"[yellow]RUNNING[/yellow] {req_path.name} ({state.get('job_name', '')}: {state.get('state', '')})")
+                cancelled_stale = False
+                if cancel_stale_hours > 0.0 and state_path.exists() and state.get("submitted_at"):
+                    try:
+                        from datetime import UTC, datetime
+
+                        sub_dt = datetime.fromisoformat(str(state["submitted_at"]))
+                        age_h = (datetime.now(UTC) - sub_dt).total_seconds() / 3600.0
+                        if age_h >= cancel_stale_hours:
+                            cancel_batch_job(state_path=state_path, client=client)
+                            failed_jobs += 1
+                            cancelled_stale = True
+                            console.print(
+                                f"[red]CANCELLED STALE[/red] {req_path.name} "
+                                f"({state.get('job_name', '')}, age={age_h:.1f}h >= {cancel_stale_hours}h)"
+                            )
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+                if not cancelled_stale:
+                    running_jobs += 1
+                    console.print(
+                        f"[yellow]RUNNING[/yellow] {req_path.name} ({state.get('job_name', '')}: {state.get('state', '')})"
+                    )
             elif status == "failed":
                 failed_jobs += 1
                 console.print(f"[red]FAILED[/red]  {req_path.name} ({state.get('job_name', '')}: {state.get('state', '')})")
@@ -1005,7 +1039,8 @@ def label(
             f"(+{total_rows} rows, {total_errors} item errors), "
             f"{running_jobs} running, {failed_jobs} failed, {missing_jobs} missing."
         )
-        if not submit_only or missing_jobs == 0:
+        can_retry = retry_failed and failed_jobs > 0
+        if not submit_only or (missing_jobs == 0 and not can_retry):
             return
         existing = {(r.uid, r.qid, r.view) for r in _load_annotations(run)}
 
@@ -1013,10 +1048,32 @@ def label(
     client = None if dry_run else make_genai_client()
     pending_jobs = []
     quota_full_models: set[str] = set()
+    active_per_model: dict[str, int] = defaultdict(int)
     deferred_jobs: list[str] = []
     for vname, vspec, _g_idx, grp, schema, req_path, state_path, v_chunk in batch_specs:
         res_path = req_path.with_suffix(".results.jsonl")
+        if state_path.exists() and not res_path.exists() and retry_failed:
+            try:
+                prev_state = json.loads(state_path.read_text(encoding="utf-8"))
+                if not prev_state.get("ingested") and is_terminal_bad_state(prev_state.get("state", "")):
+                    console.print(
+                        f"[yellow]RETRYING FAILED[/yellow] {req_path.name} "
+                        f"(previous state={prev_state.get('state')}); clearing failed checkpoint."
+                    )
+                    state_path.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001, S110
+                pass
+
         if state_path.exists() or res_path.exists():
+            is_still_active = False
+            if state_path.exists() and not res_path.exists():
+                try:
+                    ps = json.loads(state_path.read_text(encoding="utf-8"))
+                    is_still_active = not ps.get("ingested") and not is_terminal_bad_state(ps.get("state", ""))
+                except Exception:  # noqa: BLE001
+                    is_still_active = False
+            if is_still_active:
+                active_per_model[vspec.model] += 1
             missing_pairs = sum(
                 1
                 for v in v_chunk
@@ -1034,7 +1091,10 @@ def label(
             pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
             continue
 
-        if not dry_run and vspec.model in quota_full_models:
+        if not dry_run and (
+            vspec.model in quota_full_models
+            or (max_concurrent_per_model > 0 and active_per_model[vspec.model] >= max_concurrent_per_model)
+        ):
             deferred_jobs.append(req_path.name)
             console.print(f"[yellow]DEFERRED (quota)[/yellow] {req_path.name} ({vspec.model})")
             continue
@@ -1086,6 +1146,7 @@ def label(
                 )
                 continue
             raise
+        active_per_model[vspec.model] += 1
         console.print(f"  Submitted -> {state['job_name']}")
         pending_jobs.append((vname, vspec, grp, schema, req_path, state_path))
 
