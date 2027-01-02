@@ -1141,8 +1141,8 @@ def label(
                 quota_full_models.add(vspec.model)
                 deferred_jobs.append(req_path.name)
                 console.print(
-                    f"[yellow]QUOTA FULL (429)[/yellow] on {vspec.model} while submitting {req_path.name}; "
-                    "continuing with other models."
+                    f"[yellow]QUOTA FULL (429)[/yellow] on {vspec.model} while submitting {req_path.name}: "
+                    f"{err_msg[:300]}"
                 )
                 continue
             raise
@@ -2075,6 +2075,35 @@ def cost(
     tbl.add_row("[bold]TOTAL[/bold]", f"[bold]${summary['total_usd']:.4f}[/bold]")
     console.print(tbl)
     console.print(f"Cache hit rate: {summary['cache_hit_rate']:.1%}")
+
+
+@app.command()
+def batches(
+    cancel_active: Annotated[
+        bool,
+        typer.Option("--cancel-active", help="Cancel all currently PENDING/RUNNING Gemini Batch jobs."),
+    ] = False,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+) -> None:
+    """Inspect recent server-side Gemini Batch jobs (and optionally cancel stuck active jobs)."""
+    client = make_genai_client()
+    shown = 0
+    for job in client.batches.list():
+        state_str = str(getattr(job, "state", ""))
+        name = getattr(job, "name", "")
+        disp = getattr(job, "display_name", "")
+        created = getattr(job, "create_time", "")
+        console.print(f"{name} | {state_str} | display={disp} | created={created}")
+        if cancel_active and any(s in state_str for s in ("PENDING", "RUNNING", "QUEUED")):
+            try:
+                client.batches.cancel(name=name)
+                console.print(f"  [red]CANCELLED[/red] {name}")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"  [yellow]CANCEL ERROR[/yellow] {name}: {exc}")
+        shown += 1
+        if shown >= limit:
+            break
+    console.print(f"Listed {shown} recent Gemini Batch job(s).")
 
 
 if __name__ == "__main__":
