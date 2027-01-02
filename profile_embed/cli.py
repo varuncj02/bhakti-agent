@@ -1137,7 +1137,9 @@ def label(
             )
         except Exception as exc:
             err_msg = str(exc)
-            if getattr(exc, "code", None) == 429 or "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+            code = getattr(exc, "code", None)
+            is_billing_402 = code == 402 or "402 " in err_msg or "'code': 402" in err_msg
+            if not is_billing_402 and (code == 429 or "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg):
                 quota_full_models.add(vspec.model)
                 deferred_jobs.append(req_path.name)
                 console.print(
